@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(wc:*)",
+      "Bash(cmake --build:*)",
+      "Bash(run_build.bat)",
+      "Bash(cmd /c run_build.bat)",
+      "Bash(cmd /c \"cd /d D:\\\\work\\\\2026\\\\0202_my_vmp\\\\zElfEditor && build_run.bat\")",
+      "Bash(cmd.exe:*)",
+      "Bash(powershell -Command \"& { $env:PATH = ''D:\\\\Clion2022\\\\bin\\\\mingw\\\\bin;'' + $env:PATH; & ''D:\\\\Clion2022\\\\bin\\\\cmake\\\\win\\\\bin\\\\cmake.exe'' --build ''D:\\\\work\\\\2026\\\\0202_my_vmp\\\\zElfEditor\\\\cmake-build-debug'' --target zElfEditor -j 12 } 2>&1\")"
+    ]
+  }
+}

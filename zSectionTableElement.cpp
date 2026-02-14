@@ -1,6 +1,7 @@
 #include "zSectionTableElement.h"
 #include "zLog.h"
 
+#include <climits>
 #include <cstring>
 
 // ============================================================================
@@ -43,6 +44,8 @@ void zSectionTableElement::parseFromBytes(const uint8_t* data, size_t data_size)
         data_block->has_payload = true;
         data_block->size = payload.size();
     }
+    // Step 4: 标记 payload 来源。
+    markPayloadFromFile();
 }
 
 // 基类默认序列化逻辑：直接返回 payload。
@@ -56,21 +59,26 @@ std::vector<uint8_t> zSectionTableElement::toByteArray() const {
 }
 
 // 同步 header 中与 payload 相关的字段（NOBITS 不占文件内容）。
+// 数据源约定：绑定 data_block 后，block 为权威源。
 void zSectionTableElement::syncHeader() {
-    // Step 1: 非 NOBITS 节 size 与 payload 同步。
-    if (type != SHT_NOBITS) {
-        if (!payload.empty()) {
-            size = payload.size();
-        } else if (data_block && data_block->size > 0) {
-            size = data_block->size;
-        }
-    }
-    // Step 2: 若绑定 data block，同步其 size/payload。
     if (data_block) {
-        data_block->size = size;
+        // data_block 为权威源。
+        // Step 1: 若 payload 非空（派生类刚序列化），刷入 block。
         if (!payload.empty()) {
             data_block->payload = payload;
             data_block->has_payload = true;
+            data_block->size = payload.size();
+        }
+        // Step 2: section size 始终跟随 block（NOBITS 反向推送）。
+        if (type != SHT_NOBITS) {
+            size = data_block->size;
+        } else {
+            data_block->size = size;
+        }
+    } else {
+        // 未绑定 block：payload 为唯一数据源。
+        if (type != SHT_NOBITS && !payload.empty()) {
+            size = payload.size();
         }
     }
 }
@@ -134,15 +142,31 @@ bool zSectionTableElement::hasDataBlock() const {
 void zSectionTableElement::bindDataBlock(const std::shared_ptr<zDataBlock>& block, size_t section_index) {
     // Step 1: 绑定 block。
     data_block = block;
-    // Step 2: 回填 block 与 section 的绑定关系。
     if (data_block) {
+        // Step 2: 回填 block 与 section 的绑定关系。
         data_block->bindSection(section_index);
+        // Step 3: 若 block 无 payload 且 section 有，转移至 block（block 为权威源）。
+        if (!payload.empty() && !data_block->has_payload) {
+            data_block->payload = payload;
+            data_block->has_payload = true;
+            if (data_block->size == 0) {
+                data_block->size = payload.size();
+            }
+        }
     }
 }
 
 void zSectionTableElement::bindDataBlock(const std::shared_ptr<zDataBlock>& block) {
     // Step 1: 仅绑定 block，不写回索引。
     data_block = block;
+    // Step 2: 若 block 无 payload 且 section 有，转移至 block（block 为权威源）。
+    if (data_block && !payload.empty() && !data_block->has_payload) {
+        data_block->payload = payload;
+        data_block->has_payload = true;
+        if (data_block->size == 0) {
+            data_block->size = payload.size();
+        }
+    }
 }
 
 Elf64_Off zSectionTableElement::dataOffset() const {
@@ -199,31 +223,154 @@ void zSectionTableElement::syncBlockFromSection() {
     data_block->size = size;
 }
 
+void zSectionTableElement::markPayloadDirty() {
+    payload_state = PayloadState::Dirty;
+}
+
+void zSectionTableElement::markPayloadFromFile() {
+    payload_state = PayloadState::FromFile;
+}
+
+void zSectionTableElement::markPayloadDetached() {
+    payload_state = PayloadState::Detached;
+}
+
+bool zSectionTableElement::readBytesFromFile(const std::vector<uint8_t>& file_image,
+                                             std::vector<uint8_t>* out) const {
+    if (!out) {
+        return false;
+    }
+    out->clear();
+    if (type == SHT_NOBITS || size == 0) {
+        return true;
+    }
+    const uint64_t begin = data_block ? data_block->offset : offset;
+    const uint64_t sz = data_block ? data_block->size : size;
+    const uint64_t end = begin + sz;
+    if (begin > file_image.size() || end > file_image.size() || end < begin) {
+        return false;
+    }
+    out->assign(file_image.begin() + (size_t)begin, file_image.begin() + (size_t)end);
+    return true;
+}
+
+bool zSectionTableElement::ensurePayloadFromFile(const std::vector<uint8_t>& file_image, const char* tag) {
+    // Step 1: NOBITS 或空节无需恢复 payload。
+    if (type == SHT_NOBITS || size == 0) {
+        return true;
+    }
+    // Step 2: 若绑定 data block 且已有 payload，直接复用。
+    if (data_block && data_block->has_payload &&
+        data_block->payload.size() == data_block->size) {
+        payload = data_block->payload;
+        return true;
+    }
+    // Step 3: payload 已存在且大小匹配，直接返回。
+    if (!payload.empty() && payload.size() == size) {
+        if (data_block) {
+            data_block->payload = payload;
+            data_block->has_payload = true;
+        }
+        return true;
+    }
+    // Step 4: 从文件镜像读取原始字节，恢复 payload。
+    std::vector<uint8_t> bytes;
+    if (!readBytesFromFile(file_image, &bytes)) {
+        LOGE("恢复 section payload 失败：%s", tag ? tag : "<unnamed>");
+        return false;
+    }
+    payload = bytes;
+    if (data_block) {
+        data_block->payload = bytes;
+        data_block->has_payload = true;
+        data_block->size = bytes.size();
+    }
+    markPayloadFromFile();
+    LOGD("恢复 section payload：%s size=0x%llx",
+         tag ? tag : "<unnamed>",
+         (unsigned long long)payload.size());
+    return true;
+}
+
+bool zSectionTableElement::payloadMatchesFile(const std::vector<uint8_t>& file_image, bool* out_known) const {
+    if (out_known) {
+        *out_known = false;
+    }
+    if (type == SHT_NOBITS || size == 0) {
+        if (out_known) {
+            *out_known = true;
+        }
+        return true;
+    }
+    std::vector<uint8_t> bytes;
+    if (!readBytesFromFile(file_image, &bytes)) {
+        LOGW("无法比较 section payload（读取失败）：%s",
+             resolved_name.empty() ? "<unnamed>" : resolved_name.c_str());
+        return true;
+    }
+    if (out_known) {
+        *out_known = true;
+    }
+    if (data_block && data_block->has_payload) {
+        const auto& block_payload = data_block->payload;
+        if (bytes.size() != block_payload.size()) {
+            return false;
+        }
+        if (!bytes.empty() && std::memcmp(bytes.data(), block_payload.data(), bytes.size()) != 0) {
+            return false;
+        }
+        return true;
+    }
+    if (bytes.size() != payload.size()) {
+        return false;
+    }
+    if (!bytes.empty() && std::memcmp(bytes.data(), payload.data(), bytes.size()) != 0) {
+        return false;
+    }
+    return true;
+}
+
 // ============================================================================
 // 派生类实现：zStrTabSection
 // ============================================================================
 
-// 向字符串表追加一个以 '\0' 结尾的字符串，返回其起始偏移。
-uint32_t zStrTabSection::addString(const std::string& value) {
+// 向字符串表追加一个以 '\0' 结尾的字符串；溢出时返回 false。
+bool zStrTabSection::addString(const std::string& value, uint32_t* out_offset) {
     // Step 1: 确保字符串表以空字符开头。
     if (payload.empty()) {
         payload.push_back('\0');
     }
-    // Step 2: 追加字符串与终止符，返回偏移。
-    const uint32_t off = (uint32_t)payload.size();
+    // Step 2: 溢出检查 — payload 偏移必须可表示为 uint32_t。
+    const size_t new_end = payload.size() + value.size() + 1;
+    if (payload.size() > UINT32_MAX || new_end > UINT32_MAX) {
+        LOGE("字符串表溢出：当前大小=%zu 新增=%zu", payload.size(), value.size());
+        return false;
+    }
+    // Step 3: 追加字符串与终止符。
+    const uint32_t off = static_cast<uint32_t>(payload.size());
     payload.insert(payload.end(), value.begin(), value.end());
     payload.push_back('\0');
+    markPayloadDirty();
     syncHeader();
-    return off;
+    if (out_offset) {
+        *out_offset = off;
+    }
+    return true;
 }
 
-// 按偏移获取字符串指针；越界返回 nullptr。
+// 按偏移获取字符串指针；越界或无 NUL 终止符时返回 nullptr。
 const char* zStrTabSection::getStringAt(uint32_t off) const {
     // Step 1: 越界返回 nullptr。
     if (off >= payload.size()) {
         return nullptr;
     }
-    // Step 2: 返回偏移位置的指针。
+    // Step 2: 验证 NUL 终止符存在于 payload 范围内。
+    const void* nul = std::memchr(payload.data() + off, '\0',
+                                  payload.size() - off);
+    if (!nul) {
+        return nullptr;
+    }
+    // Step 3: 返回偏移位置的指针。
     return reinterpret_cast<const char*>(payload.data() + off);
 }
 
@@ -266,6 +413,7 @@ std::vector<uint8_t> zSymbolSection::toByteArray() const {
 void zSymbolSection::syncHeader() {
     // Step 1: 同步 payload 与 entsize。
     payload = toByteArray();
+    markPayloadDirty();
     entsize = sizeof(Elf64_Sym);
     // Step 2: 同步 size。
     zSectionTableElement::syncHeader();
@@ -316,6 +464,7 @@ std::vector<uint8_t> zDynamicSection::toByteArray() const {
 void zDynamicSection::syncHeader() {
     // Step 1: 同步 payload 与 entsize。
     payload = toByteArray();
+    markPayloadDirty();
     entsize = sizeof(Elf64_Dyn);
     // Step 2: 同步 size。
     zSectionTableElement::syncHeader();
@@ -386,6 +535,7 @@ std::vector<uint8_t> zRelocationSection::toByteArray() const {
 void zRelocationSection::syncHeader() {
     // Step 1: 同步 payload 与 entsize。
     payload = toByteArray();
+    markPayloadDirty();
     entsize = type == SHT_REL ? sizeof(Elf64_Rel) : sizeof(Elf64_Rela);
     // Step 2: 同步 size。
     zSectionTableElement::syncHeader();
@@ -449,6 +599,7 @@ std::vector<uint8_t> zGotSection::toByteArray() const {
 void zGotSection::syncHeader() {
     // Step 1: 同步 payload（若解析失败则保持原始字节）。
     payload = toByteArray();
+    markPayloadDirty();
     // Step 2: 同步 size（不强行修改 entsize，保持原始元数据）。
     zSectionTableElement::syncHeader();
 }

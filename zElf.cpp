@@ -9,125 +9,54 @@
 #include <unordered_map>
 #include <vector>
 
+// is_file_backed_section、SectionIndexOffsetLess、build_identity_group_key、
+// build_section_ordinals、build_section_identity 已迁移到 zElfUtils.h/cpp。
+
 namespace {
 
+bool write_image_to_file(const char* output_path,
+                         const std::vector<uint8_t>& image,
+                         std::string* error) {
+    if (!output_path) {
+        if (error) {
+            *error = "output path is null";
+        }
+        return false;
+    }
+    FILE* fp = std::fopen(output_path, "wb");
+    if (!fp) {
+        LOGE("Failed to open output file: %s", output_path);
+        if (error) {
+            *error = std::string("failed to open output file: ") + output_path;
+        }
+        return false;
+    }
+    const size_t written = std::fwrite(image.data(), 1, image.size(), fp);
+    std::fclose(fp);
+    if (written != image.size()) {
+        LOGE("Failed to write complete file, written=%zu expected=%zu", written, image.size());
+        if (error) {
+            *error = "failed to write complete file";
+        }
+        return false;
+    }
+    return true;
+}
+
 uint64_t gcd_u64(uint64_t a, uint64_t b) {
-    // Step 1: 迭代求最大公约数（Euclid）。
     while (b != 0) {
         const uint64_t t = a % b;
         a = b;
         b = t;
     }
-    // Step 2: 返回 gcd 结果。
     return a;
 }
 
 uint64_t max_power_of_two_divisor(uint64_t value) {
-    // Step 1: value 为 0 时返回 0。
     if (value == 0) {
         return 0;
     }
-    // Step 2: 返回最低位 1（最大 2 的幂因子）。
     return value & (~value + 1);
-}
-
-bool is_file_backed_section(const zSectionTableElement& sec) {
-    // Step 1: 排除 NULL 与 NOBITS，避免参与文件布局。
-    if (sec.type == SHT_NULL || sec.type == SHT_NOBITS) {
-        return false;
-    }
-    // Step 2: 排除空节（大小为 0）。
-    return sec.size > 0;
-}
-
-struct SectionIndexOffsetLess {
-    const std::vector<std::unique_ptr<zSectionTableElement>>* elements = nullptr;
-
-    bool operator()(size_t a, size_t b) const {
-        // Step 1: 边界保护。
-        if (!elements || a >= elements->size() || b >= elements->size()) {
-            return a < b;
-        }
-        const auto* sa = (*elements)[a].get();
-        const auto* sb = (*elements)[b].get();
-        // Step 2: 主键按 offset 排序（若 offset=0 则回退 addr）。
-        const uint64_t ao = sa && sa->offset ? sa->offset : (sa ? (uint64_t)sa->addr : 0);
-        const uint64_t bo = sb && sb->offset ? sb->offset : (sb ? (uint64_t)sb->addr : 0);
-        if (ao != bo) {
-            return ao < bo;
-        }
-        // Step 3: 次键按名称保证稳定性。
-        const Elf64_Word an = sa ? sa->name : 0;
-        const Elf64_Word bn = sb ? sb->name : 0;
-        return an < bn;
-    }
-};
-
-std::string build_identity_group_key(const zSectionTableElement* sec) {
-    // Step 1: 组合 name/type/flags 形成分组 key（用于序号计算）。
-    if (!sec) {
-        return std::string();
-    }
-    const std::string name = sec->resolved_name.empty() ? "<noname>" : sec->resolved_name;
-    return name + "|" + std::to_string(sec->type) + "|" + std::to_string(sec->flags);
-}
-
-void build_section_ordinals(const zElfSectionHeaderTable& sh_table,
-                            std::vector<uint32_t>* out_ordinals) {
-    // Step 1: 初始化 ordinal 输出数组。
-    if (!out_ordinals) {
-        return;
-    }
-    out_ordinals->assign(sh_table.elements.size(), 0);
-
-    // Step 2: 收集非空节索引并按 offset/addr 排序。
-    std::vector<size_t> indices;
-    indices.reserve(sh_table.elements.size());
-    for (size_t idx = 0; idx < sh_table.elements.size(); ++idx) {
-        const auto* sec = sh_table.elements[idx].get();
-        if (!sec || sec->type == SHT_NULL) {
-            continue;
-        }
-        indices.push_back(idx);
-    }
-    SectionIndexOffsetLess less;
-    less.elements = &sh_table.elements;
-    std::sort(indices.begin(), indices.end(), less);
-
-    // Step 3: 按分组 key 分配 ordinal（同组按顺序递增）。
-    std::unordered_map<std::string, uint32_t> counters;
-    for (size_t idx : indices) {
-        const auto* sec = sh_table.elements[idx].get();
-        const std::string key = build_identity_group_key(sec);
-        const auto it = counters.find(key);
-        uint32_t ordinal = 0;
-        if (it == counters.end()) {
-            counters[key] = 1;
-            ordinal = 0;
-        } else {
-            ordinal = it->second;
-            it->second += 1;
-        }
-        (*out_ordinals)[idx] = ordinal;
-    }
-}
-
-zSectionIdentity build_section_identity(const zSectionTableElement* sec, uint32_t ordinal) {
-    // Step 1: 组装 identity 字段。
-    zSectionIdentity id;
-    if (!sec) {
-        return id;
-    }
-    id.valid = true;
-    id.name = sec->resolved_name;
-    id.has_name = !id.name.empty();
-    id.type = sec->type;
-    id.flags = sec->flags;
-    id.offset = sec->offset;
-    id.size = sec->size;
-    id.addralign = sec->addralign;
-    id.ordinal = ordinal;
-    return id;
 }
 
 Elf64_Off derive_file_align_from_offsets(const std::vector<size_t>& order,
@@ -164,19 +93,17 @@ int find_section_load_index_by_metadata(const zSectionTableElement& sec,
             continue;
         }
         if (sec.type != SHT_NOBITS) {
-            const uint64_t sec_begin = sec.offset;
-            const uint64_t sec_end = sec.offset + sec.size;
-            const uint64_t ph_begin = ph.offset;
-            const uint64_t ph_end = ph.offset + ph.filesz;
-            if (sec_begin >= ph_begin && sec_end <= ph_end) {
+            uint64_t sec_end = 0, ph_end = 0;
+            if (!add_u64_checked(sec.offset, sec.size, &sec_end)) continue;
+            if (!add_u64_checked(ph.offset, ph.filesz, &ph_end)) continue;
+            if (sec.offset >= ph.offset && sec_end <= ph_end) {
                 return (int)idx;
             }
         } else if (sec.addr != 0) {
-            const uint64_t sec_begin = sec.addr;
-            const uint64_t sec_end = sec.addr + sec.size;
-            const uint64_t ph_begin = ph.vaddr;
-            const uint64_t ph_end = ph.vaddr + ph.memsz;
-            if (sec_begin >= ph_begin && sec_end <= ph_end) {
+            uint64_t sec_end = 0, ph_end = 0;
+            if (!add_u64_checked(sec.addr, sec.size, &sec_end)) continue;
+            if (!add_u64_checked(ph.vaddr, ph.memsz, &ph_end)) continue;
+            if (sec.addr >= ph.vaddr && sec_end <= ph_end) {
                 return (int)idx;
             }
         }
@@ -201,6 +128,7 @@ int find_section_load_index_by_metadata(const zSectionTableElement& sec,
 
 // 对外重构入口：始终委托到核心实现。
 bool zElf::Reconstruction() {
+    clearLastError();
     // Step 1: 输出当前镜像状态，用于定位重构起点。
     LOGI("开始重构 ELF，当前文件大小=%zu", file_image_.size());
     // Step 2: 调用核心重构实现，生成新的模型与文件布局。
@@ -210,6 +138,9 @@ bool zElf::Reconstruction() {
         LOGI("重构完成，文件大小=%zu", file_image_.size());
     } else {
         LOGE("重构失败");
+        if (last_error_.empty()) {
+            setLastError("reconstruction failed");
+        }
     }
     return ok;
 }
@@ -217,23 +148,22 @@ bool zElf::Reconstruction() {
 // 保存 ELF：写出 file_image_。
 bool zElf::save(const char* output_path) {
     if (!output_path) {
+        setLastError("output path is null");
         return false;
     }
+    clearLastError();
     LOGI("准备保存 ELF：%s", output_path);
-
-    // Step 2: 写入文件内容。
-    FILE* fp = std::fopen(output_path, "wb");
-    if (!fp) {
-        LOGE("Failed to open output file: %s", output_path);
+    // Step 2: 保存前总是执行重构，确保布局一致。
+    if (!Reconstruction()) {
         return false;
     }
-    size_t written = std::fwrite(file_image_.data(), 1, file_image_.size(), fp);
-    std::fclose(fp);
-    if (written != file_image_.size()) {
-        LOGE("Failed to write complete file, written=%zu expected=%zu", written, file_image_.size());
+    // Step 3: 写入文件内容。
+    std::string write_error;
+    if (!write_image_to_file(output_path, file_image_, &write_error)) {
+        setLastError(write_error.empty() ? "failed to write output file" : write_error);
         return false;
     }
-    // Step 3: 保存完成。
+    // Step 4: 保存完成。
     LOGI("保存完成：%s（%zu 字节）", output_path, file_image_.size());
     return true;
 }
@@ -241,6 +171,18 @@ bool zElf::save(const char* output_path) {
 bool zElf::isLoaded() const {
     // Step 1: 同时校验文件镜像与 ELF Header 解析状态。
     return !file_image_.empty() && header_model_.isElf64AArch64();
+}
+
+const std::string& zElf::lastError() const {
+    return last_error_;
+}
+
+void zElf::clearLastError() {
+    last_error_.clear();
+}
+
+void zElf::setLastError(const std::string& msg) {
+    last_error_ = msg;
 }
 
 size_t zElf::fileImageSize() const {
@@ -272,7 +214,7 @@ void zElf::buildLayoutRulesFromCurrent() {
         if (!sec) {
             continue;
         }
-        if (!is_file_backed_section(*sec)) {
+        if (!is_file_backed_section(sec)) {
             continue;
         }
         order.push_back(idx);
@@ -573,8 +515,10 @@ void zElf::print_layout() {
 
 // 迁移并扩容 Program Header Table（常用于给新增段预留 phdr 条目）。
 bool zElf::relocate_and_expand_pht(int extra_entries, const char* output_path) {
+    clearLastError();
     if (extra_entries <= 0) {
         LOGE("extra_entries must be positive");
+        setLastError("extra_entries must be positive");
         return false;
     }
 
@@ -618,7 +562,15 @@ bool zElf::relocate_and_expand_pht(int extra_entries, const char* output_path) {
         return false;
     }
 
-    return output_path ? save(output_path) : true;
+    if (!output_path) {
+        return true;
+    }
+    std::string write_error;
+    if (!write_image_to_file(output_path, file_image_, &write_error)) {
+        setLastError(write_error.empty() ? "failed to write output file" : write_error);
+        return false;
+    }
+    return true;
 }
 
 
@@ -764,8 +716,14 @@ bool zElf::addSectionSimple(const std::string& name,
     section->flags = flags;
     section->addralign = addralign == 0 ? 1 : addralign;
     section->payload = payload;
+    section->markPayloadDirty();
     section->resolved_name = name;
-    section->name = shstrtab->addString(name);
+    uint32_t name_offset = 0;
+    if (!shstrtab->addString(name, &name_offset)) {
+        LOGE("字符串表溢出，无法添加 section 名称：%s", name.c_str());
+        return false;
+    }
+    section->name = name_offset;
     // Step 3: 非 ALLOC 且有 payload 时，预先分配文件偏移（用于后续写回文件）。
     if ((flags & SHF_ALLOC) == 0 && type != SHT_NOBITS && !payload.empty()) {
         section->offset = align_up_off((Elf64_Off)currentMaxFileEnd(), (Elf64_Off)section->addralign);
@@ -805,6 +763,7 @@ bool zElf::addSectionPaddingByIndex(size_t idx, size_t pad_size) {
         section->size += (Elf64_Xword)pad_size;
     } else {
         section->payload.resize(section->payload.size() + pad_size, 0);
+        section->markPayloadDirty();
     }
     section->syncHeader();
     LOGD("扩展 Section[%zu] padding=%zu 新size=0x%llx",
@@ -934,6 +893,7 @@ bool zElf::add_section(const std::string& name,
     } else {
         section->type = SHT_PROGBITS;
         section->payload.assign(payload_size, 0);
+        section->markPayloadDirty();
         section->offset = sec_off;
         section->addr = (Elf64_Addr)(seg.vaddr + (sec_off - seg.offset));
         const Elf64_Off new_end = sec_off + (Elf64_Off)section->payload.size();
@@ -942,7 +902,12 @@ bool zElf::add_section(const std::string& name,
         }
     }
     section->resolved_name = name;
-    section->name = shstrtab->addString(name);
+    uint32_t name_off2 = 0;
+    if (!shstrtab->addString(name, &name_off2)) {
+        LOGE("字符串表溢出，无法添加 section 名称：%s", name.c_str());
+        return false;
+    }
+    section->name = name_off2;
     section->syncHeader();
 
     // Step 4: 更新目标段的 memsz。
@@ -1009,4 +974,147 @@ bool zElf::backup() {
 
 zElf::~zElf() {
     // Step 1: 当前无显式资源需要释放（依赖 RAII 容器自动清理）。
+}
+
+// ============================================================================
+// validate — 轻量 ELF 完整性校验
+// ============================================================================
+
+bool zElf::validate(std::string* error) const {
+    const auto fail = [&](const std::string& msg) -> bool {
+        if (error) {
+            *error = msg;
+        }
+        return false;
+    };
+
+    const size_t image_size = file_image_.size();
+    const auto& eh = header_model_.raw;
+
+    // --- 1. Header 基础校验 ---
+    if (image_size < sizeof(Elf64_Ehdr)) {
+        return fail("file image smaller than ELF header");
+    }
+    if (!header_model_.isElf64AArch64()) {
+        return fail("not a valid ELF64 AArch64 file");
+    }
+
+    // --- 2. PHT 边界校验 ---
+    if (eh.e_phnum > 0) {
+        if (eh.e_phentsize < sizeof(Elf64_Phdr)) {
+            return fail("e_phentsize too small");
+        }
+        uint64_t pht_end = 0;
+        if (!mul_u64_checked((uint64_t)eh.e_phnum, (uint64_t)eh.e_phentsize, &pht_end) ||
+            !add_u64_checked((uint64_t)eh.e_phoff, pht_end, &pht_end)) {
+            return fail("PHT offset+size overflow");
+        }
+        if (pht_end > image_size) {
+            return fail("PHT extends beyond file image");
+        }
+    }
+
+    // --- 3. SHT 边界校验 ---
+    if (eh.e_shnum > 0) {
+        if (eh.e_shentsize < sizeof(Elf64_Shdr)) {
+            return fail("e_shentsize too small");
+        }
+        uint64_t sht_end = 0;
+        if (!mul_u64_checked((uint64_t)eh.e_shnum, (uint64_t)eh.e_shentsize, &sht_end) ||
+            !add_u64_checked((uint64_t)eh.e_shoff, sht_end, &sht_end)) {
+            return fail("SHT offset+size overflow");
+        }
+        if (sht_end > image_size) {
+            return fail("SHT extends beyond file image");
+        }
+        if (eh.e_shstrndx != SHN_UNDEF && eh.e_shstrndx >= eh.e_shnum) {
+            return fail("e_shstrndx out of range");
+        }
+    }
+
+    // --- 4. PT_LOAD 段约束：memsz >= filesz, offset/vaddr 同余 ---
+    for (size_t idx = 0; idx < ph_table_model_.elements.size(); ++idx) {
+        const auto& ph = ph_table_model_.elements[idx];
+        if (ph.type != PT_LOAD) {
+            continue;
+        }
+        if (ph.memsz < ph.filesz) {
+            return fail("PT_LOAD[" + std::to_string(idx) + "] memsz < filesz");
+        }
+        if (ph.filesz > 0) {
+            uint64_t seg_end = 0;
+            if (!add_u64_checked((uint64_t)ph.offset, (uint64_t)ph.filesz, &seg_end)) {
+                return fail("PT_LOAD[" + std::to_string(idx) + "] offset+filesz overflow");
+            }
+            if (seg_end > image_size) {
+                return fail("PT_LOAD[" + std::to_string(idx) + "] extends beyond file image");
+            }
+        }
+        if (ph.align > 1 && is_power_of_two_u64(ph.align)) {
+            if ((ph.offset % ph.align) != (ph.vaddr % ph.align)) {
+                return fail("PT_LOAD[" + std::to_string(idx) +
+                            "] offset/vaddr not congruent mod p_align");
+            }
+        }
+    }
+
+    // --- 5. Section 数据边界校验 ---
+    for (size_t idx = 0; idx < sh_table_model_.elements.size(); ++idx) {
+        const auto* sec = sh_table_model_.elements[idx].get();
+        if (!sec || sec->type == SHT_NULL || sec->type == SHT_NOBITS || sec->size == 0) {
+            continue;
+        }
+        uint64_t sec_end = 0;
+        if (!add_u64_checked((uint64_t)sec->offset, (uint64_t)sec->size, &sec_end)) {
+            return fail("section[" + std::to_string(idx) + "] offset+size overflow");
+        }
+        if (sec_end > image_size) {
+            return fail("section[" + std::to_string(idx) + "] '" +
+                        sec->resolved_name + "' extends beyond file image");
+        }
+    }
+
+    // --- 6. 动态表基本一致性 ---
+    for (size_t idx = 0; idx < sh_table_model_.elements.size(); ++idx) {
+        const auto* sec = sh_table_model_.elements[idx].get();
+        if (!sec || sec->type != SHT_DYNAMIC) {
+            continue;
+        }
+        const auto* dyn = dynamic_cast<const zDynamicSection*>(sec);
+        if (!dyn) {
+            break;
+        }
+        for (const auto& entry : dyn->entries) {
+            if (entry.d_tag == DT_NULL) {
+                break;
+            }
+            // DT_STRTAB / DT_SYMTAB 应指向某个 ALLOC section 的 vaddr
+            if (entry.d_tag == DT_STRTAB || entry.d_tag == DT_SYMTAB) {
+                const uint64_t ptr = (uint64_t)entry.d_un.d_ptr;
+                if (ptr == 0) {
+                    continue;
+                }
+                bool found = false;
+                for (const auto& s : sh_table_model_.elements) {
+                    if (!s || s->size == 0 || (s->flags & SHF_ALLOC) == 0) {
+                        continue;
+                    }
+                    if (ptr >= (uint64_t)s->addr &&
+                        ptr < (uint64_t)s->addr + (uint64_t)s->size) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    const char* tag_name = entry.d_tag == DT_STRTAB ? "DT_STRTAB" : "DT_SYMTAB";
+                    return fail(std::string(tag_name) +
+                                " (0x" + std::to_string(ptr) +
+                                ") does not point into any ALLOC section");
+                }
+            }
+        }
+        break; // 只校验第一个 SHT_DYNAMIC
+    }
+
+    return true;
 }

@@ -27,6 +27,7 @@
 #include "zElfHeader.h"
 #include "zElfProgramHeaderTable.h"
 #include "zElfSectionHeaderTable.h"
+#include "zElfUtils.h"
 #include "zSectionTableElement.h"
 
 #include <cstddef>
@@ -38,33 +39,7 @@
 #include <utility>
 #include <vector>
 
-/**
- * @brief Section 身份标识（稳定键）
- *
- * 用于在“新增/删除 section”情况下保持布局规则稳定。
- */
-struct zSectionIdentity {
-    bool valid = false;             ///< 是否有效。
-    bool has_name = false;          ///< 是否存在可用节名。
-    std::string name;               ///< 解析后的节名（可能为空）。
-    Elf64_Word type = SHT_NULL;     ///< 节类型。
-    Elf64_Xword flags = 0;          ///< 节标志。
-    Elf64_Off offset = 0;           ///< 原始文件偏移（用于匹配/排序）。
-    Elf64_Xword size = 0;           ///< 原始大小（用于匹配）。
-    Elf64_Xword addralign = 0;      ///< 原始对齐（用于匹配）。
-    uint32_t ordinal = 0;           ///< 同名/同类型/同标志的序号。
-};
-
-/**
- * @brief Section -> PT_LOAD 映射规则
- */
-struct zSectionLoadRule {
-    zSectionIdentity id;            ///< section 身份标识。
-    int load_index = -1;            ///< 原始 PT_LOAD 索引（-1 表示无）。
-    Elf64_Xword load_flags = 0;     ///< 原始 PT_LOAD flags（用于回退匹配）。
-    Elf64_Off load_offset = 0;      ///< 原始 PT_LOAD offset。
-    Elf64_Xword load_filesz = 0;    ///< 原始 PT_LOAD filesz。
-};
+// zSectionIdentity 和 zSectionLoadRule 已迁移到 zElfUtils.h
 
 class zElf;
 struct ReconstructionContext;
@@ -157,6 +132,16 @@ public:
      * @brief 判断 ELF 是否已成功加载并通过基础格式检查。
      */
     bool isLoaded() const;
+
+    /**
+     * @brief 获取最近一次失败的错误信息（成功时为空）。
+     */
+    const std::string& lastError() const;
+
+    /**
+     * @brief 清空最近一次错误信息。
+     */
+    void clearLastError();
 
     /**
      * @brief 获取当前文件镜像大小。
@@ -538,6 +523,11 @@ private:
      */
     LayoutRules layout_rules_;
 
+    /**
+     * @brief 最近一次失败的错误信息（成功时为空）。
+     */
+    std::string last_error_;
+
     // ========================================================================
     // 私有方法
     // ========================================================================
@@ -548,6 +538,11 @@ private:
      * @note 执行 10 阶段重构流程，详见 zElfReconstruction.cpp
      */
     bool reconstructionImpl();
+
+    /**
+     * @brief 设置错误信息（内部）。
+     */
+    void setLastError(const std::string& msg);
 
     /**
      * @brief 重构 Step 1：校验动态标签与准备布局参数。
@@ -583,6 +578,12 @@ private:
      * @brief 从当前模型提取布局规则（供重构使用）。
      */
     void buildLayoutRulesFromCurrent();
+
+    /**
+     * @brief 加载失败时清理内部状态并回滚路径。
+     * @param old_source 失败前的路径备份。
+     */
+    void resetOnLoadFailure(const std::string& old_source);
 
     /**
      * @brief 注入实现（内部）

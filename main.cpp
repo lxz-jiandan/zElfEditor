@@ -49,7 +49,6 @@ int main() {
     // Step 3: 打印布局、执行重构并保存输出。
     elf.print_layout();
 
-    elf.Reconstruction();
 
     elf.save(demo1_origin.c_str());
 

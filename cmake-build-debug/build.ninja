@@ -129,6 +129,30 @@ build CMakeFiles/zElfEditor.dir/zElfReconstruction.cpp.obj: CXX_COMPILER__zElfEd
   TARGET_COMPILE_PDB = CMakeFiles\zElfEditor.dir\
   TARGET_PDB = zElfEditor.pdb
 
+build CMakeFiles/zElfEditor.dir/zElfReconstructionLayout.cpp.obj: CXX_COMPILER__zElfEditor_Debug D$:/work/2026/0202_my_vmp/zElfEditor/zElfReconstructionLayout.cpp || cmake_object_order_depends_target_zElfEditor
+  DEP_FILE = CMakeFiles\zElfEditor.dir\zElfReconstructionLayout.cpp.obj.d
+  FLAGS = -g -std=gnu++14
+  OBJECT_DIR = CMakeFiles\zElfEditor.dir
+  OBJECT_FILE_DIR = CMakeFiles\zElfEditor.dir
+  TARGET_COMPILE_PDB = CMakeFiles\zElfEditor.dir\
+  TARGET_PDB = zElfEditor.pdb
+
+build CMakeFiles/zElfEditor.dir/zElfReconstructionPhdr.cpp.obj: CXX_COMPILER__zElfEditor_Debug D$:/work/2026/0202_my_vmp/zElfEditor/zElfReconstructionPhdr.cpp || cmake_object_order_depends_target_zElfEditor
+  DEP_FILE = CMakeFiles\zElfEditor.dir\zElfReconstructionPhdr.cpp.obj.d
+  FLAGS = -g -std=gnu++14
+  OBJECT_DIR = CMakeFiles\zElfEditor.dir
+  OBJECT_FILE_DIR = CMakeFiles\zElfEditor.dir
+  TARGET_COMPILE_PDB = CMakeFiles\zElfEditor.dir\
+  TARGET_PDB = zElfEditor.pdb
+
+build CMakeFiles/zElfEditor.dir/zElfReconstructionDynamic.cpp.obj: CXX_COMPILER__zElfEditor_Debug D$:/work/2026/0202_my_vmp/zElfEditor/zElfReconstructionDynamic.cpp || cmake_object_order_depends_target_zElfEditor
+  DEP_FILE = CMakeFiles\zElfEditor.dir\zElfReconstructionDynamic.cpp.obj.d
+  FLAGS = -g -std=gnu++14
+  OBJECT_DIR = CMakeFiles\zElfEditor.dir
+  OBJECT_FILE_DIR = CMakeFiles\zElfEditor.dir
+  TARGET_COMPILE_PDB = CMakeFiles\zElfEditor.dir\
+  TARGET_PDB = zElfEditor.pdb
+
 build CMakeFiles/zElfEditor.dir/zLog.cpp.obj: CXX_COMPILER__zElfEditor_Debug D$:/work/2026/0202_my_vmp/zElfEditor/zLog.cpp || cmake_object_order_depends_target_zElfEditor
   DEP_FILE = CMakeFiles\zElfEditor.dir\zLog.cpp.obj.d
   FLAGS = -g -std=gnu++14
@@ -145,7 +169,7 @@ build CMakeFiles/zElfEditor.dir/zLog.cpp.obj: CXX_COMPILER__zElfEditor_Debug D$:
 #############################################
 # Link the executable zElfEditor.exe
 
-build zElfEditor.exe: CXX_EXECUTABLE_LINKER__zElfEditor_Debug CMakeFiles/zElfEditor.dir/main.cpp.obj CMakeFiles/zElfEditor.dir/zElf.cpp.obj CMakeFiles/zElfEditor.dir/zElfHeader.cpp.obj CMakeFiles/zElfEditor.dir/zProgramTableElement.cpp.obj CMakeFiles/zElfEditor.dir/zElfProgramHeaderTable.cpp.obj CMakeFiles/zElfEditor.dir/zSectionTableElement.cpp.obj CMakeFiles/zElfEditor.dir/zElfSectionHeaderTable.cpp.obj CMakeFiles/zElfEditor.dir/zElfLoader.cpp.obj CMakeFiles/zElfEditor.dir/zElfUtils.cpp.obj CMakeFiles/zElfEditor.dir/zElfReconstruction.cpp.obj CMakeFiles/zElfEditor.dir/zLog.cpp.obj
+build zElfEditor.exe: CXX_EXECUTABLE_LINKER__zElfEditor_Debug CMakeFiles/zElfEditor.dir/main.cpp.obj CMakeFiles/zElfEditor.dir/zElf.cpp.obj CMakeFiles/zElfEditor.dir/zElfHeader.cpp.obj CMakeFiles/zElfEditor.dir/zProgramTableElement.cpp.obj CMakeFiles/zElfEditor.dir/zElfProgramHeaderTable.cpp.obj CMakeFiles/zElfEditor.dir/zSectionTableElement.cpp.obj CMakeFiles/zElfEditor.dir/zElfSectionHeaderTable.cpp.obj CMakeFiles/zElfEditor.dir/zElfLoader.cpp.obj CMakeFiles/zElfEditor.dir/zElfUtils.cpp.obj CMakeFiles/zElfEditor.dir/zElfReconstruction.cpp.obj CMakeFiles/zElfEditor.dir/zElfReconstructionLayout.cpp.obj CMakeFiles/zElfEditor.dir/zElfReconstructionPhdr.cpp.obj CMakeFiles/zElfEditor.dir/zElfReconstructionDynamic.cpp.obj CMakeFiles/zElfEditor.dir/zLog.cpp.obj
   FLAGS = -g
   LINK_LIBRARIES = -lkernel32 -luser32 -lgdi32 -lwinspool -lshell32 -lole32 -loleaut32 -luuid -lcomdlg32 -ladvapi32
   OBJECT_DIR = CMakeFiles\zElfEditor.dir

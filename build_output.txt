@@ -1,0 +1,4 @@
+Microsoft Windows [Version 10.0.19045.5608]
+(c) Microsoft Corporation。保留所有权利。
+
+D:\work\2026\0202_my_vmp\zElfEditor>

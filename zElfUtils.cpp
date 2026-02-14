@@ -8,8 +8,11 @@
 
 #include "zElfUtils.h"
 #include "zElf.h"
+#include "zSectionTableElement.h"
+#include "zElfSectionHeaderTable.h"
 #include "zLog.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace {
@@ -35,6 +38,33 @@ void collect_dynamic_tags_from_entries(const Elf64_Dyn* entries,
 }
 
 } // namespace
+
+// ============================================================================
+// 从 zElfUtils.h 迁入的函数实现（需要完整类型定义）
+// ============================================================================
+
+bool SectionIndexOffsetLess::operator()(size_t a, size_t b) const {
+    if (!elements || a >= elements->size() || b >= elements->size()) {
+        return a < b;
+    }
+    const auto* sa = (*elements)[a].get();
+    const auto* sb = (*elements)[b].get();
+    const uint64_t ao = sa && sa->offset ? sa->offset : (sa ? (uint64_t)sa->addr : 0);
+    const uint64_t bo = sb && sb->offset ? sb->offset : (sb ? (uint64_t)sb->addr : 0);
+    if (ao != bo) {
+        return ao < bo;
+    }
+    const Elf64_Word an = sa ? sa->name : 0;
+    const Elf64_Word bn = sb ? sb->name : 0;
+    return an < bn;
+}
+
+bool is_file_backed_section(const zSectionTableElement* sec) {
+    if (!sec || sec->type == SHT_NULL || sec->type == SHT_NOBITS) {
+        return false;
+    }
+    return sec->size > 0;
+}
 
 // 根据 PT_LOAD 的 p_align 推断运行时页大小（默认 4KB）。
 uint64_t infer_runtime_page_size_from_phdrs(
@@ -142,13 +172,22 @@ bool read_dynamic_entries_from_phdr(
             }
             return false;
         }
-        if ((uint64_t)ph.offset + (uint64_t)ph.filesz > file_size) {
+        uint64_t range_end = 0;
+        if (!add_u64_checked((uint64_t)ph.offset, (uint64_t)ph.filesz, &range_end)
+                || range_end > file_size) {
             if (error) {
                 *error = "PT_DYNAMIC range exceeds file size";
             }
             return false;
         }
-        // Step 4: 计算条目数量并拷贝。
+        // Step 4: 检查 filesz 是否为 Elf64_Dyn 的整数倍。
+        if (ph.filesz % sizeof(Elf64_Dyn) != 0) {
+            if (error) {
+                *error = "PT_DYNAMIC filesz is not a multiple of sizeof(Elf64_Dyn)";
+            }
+            return false;
+        }
+        // Step 5: 计算条目数量并拷贝。
         const size_t count = (size_t)(ph.filesz / sizeof(Elf64_Dyn));
         if (count == 0) {
             if (error) {
@@ -241,4 +280,96 @@ bool collect_dynamic_tags(
     // Step 4: 返回结果。
     LOGD("动态标签收集完成：tag_count=%zu", tags->size());
     return true;
+}
+
+// ============================================================================
+// Section 身份与排序共享函数实现
+// ============================================================================
+
+// 组合 name/type/flags 形成分组 key（用于 ordinal 计算）。
+std::string build_identity_group_key(const zSectionTableElement* sec) {
+    if (!sec) {
+        return std::string();
+    }
+    const std::string name = sec->resolved_name.empty() ? "<noname>" : sec->resolved_name;
+    return name + "|" + std::to_string(sec->type) + "|" + std::to_string(sec->flags);
+}
+
+// 组装 section 的稳定身份标识。
+zSectionIdentity build_section_identity(const zSectionTableElement* sec, uint32_t ordinal) {
+    zSectionIdentity id;
+    if (!sec) {
+        return id;
+    }
+    id.valid = true;
+    id.name = sec->resolved_name;
+    id.has_name = !id.name.empty();
+    id.type = sec->type;
+    id.flags = sec->flags;
+    id.offset = sec->offset;
+    id.size = sec->size;
+    id.addralign = sec->addralign;
+    id.ordinal = ordinal;
+    return id;
+}
+
+// 为 section 表中的所有节计算 ordinal（同 name/type/flags 组内递增）。
+void build_section_ordinals(const zElfSectionHeaderTable& sh_table,
+                            std::vector<uint32_t>* out_ordinals) {
+    if (!out_ordinals) {
+        return;
+    }
+    out_ordinals->assign(sh_table.elements.size(), 0);
+
+    // 收集非空节索引并按 offset/addr 排序。
+    std::vector<size_t> indices;
+    indices.reserve(sh_table.elements.size());
+    for (size_t idx = 0; idx < sh_table.elements.size(); ++idx) {
+        const auto* sec = sh_table.elements[idx].get();
+        if (!sec || sec->type == SHT_NULL) {
+            continue;
+        }
+        indices.push_back(idx);
+    }
+    SectionIndexOffsetLess less;
+    less.elements = &sh_table.elements;
+    std::sort(indices.begin(), indices.end(), less);
+
+    // 按分组 key 分配 ordinal（同组按顺序递增）。
+    std::unordered_map<std::string, uint32_t> counters;
+    for (size_t idx : indices) {
+        const auto* sec = sh_table.elements[idx].get();
+        const std::string key = build_identity_group_key(sec);
+        const auto it = counters.find(key);
+        uint32_t ordinal = 0;
+        if (it == counters.end()) {
+            counters[key] = 1;
+            ordinal = 0;
+        } else {
+            ordinal = it->second;
+            it->second += 1;
+        }
+        (*out_ordinals)[idx] = ordinal;
+    }
+}
+
+// 为 section 表中的所有节生成完整身份缓存。
+void build_section_identity_cache(const zElfSectionHeaderTable& sh_table,
+                                  std::vector<zSectionIdentity>* out_ids) {
+    if (!out_ids) {
+        return;
+    }
+    // 先计算 ordinals，再逐一生成 identity。
+    std::vector<uint32_t> ordinals;
+    build_section_ordinals(sh_table, &ordinals);
+
+    out_ids->assign(sh_table.elements.size(), zSectionIdentity{});
+    for (size_t idx = 0; idx < sh_table.elements.size(); ++idx) {
+        const auto* sec = sh_table.elements[idx].get();
+        if (!sec || sec->type == SHT_NULL) {
+            continue;
+        }
+        const uint32_t ordinal = idx < ordinals.size() ? ordinals[idx] : 0;
+        (*out_ids)[idx] = build_section_identity(sec, ordinal);
+    }
 }

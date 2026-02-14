@@ -86,6 +86,7 @@ bool zElfSectionHeaderTable::fromRaw(const uint8_t* file_data,
             item->parseFromBytes(file_data + raw.sh_offset, (size_t)raw.sh_size);
         }
         item->syncHeader();
+        item->markPayloadFromFile();
         elements.push_back(std::move(item));
         LOGD("解析 Section[%zu] name=%s type=0x%x off=0x%llx size=0x%llx",
              idx,

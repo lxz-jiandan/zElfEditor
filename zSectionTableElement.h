@@ -36,9 +36,22 @@ struct zDataBlock {
  *
  * 该类保存 `Elf64_Shdr` 的核心字段与 payload 数据，
  * 并作为字符串表/符号表/重定位表等派生类的统一父类。
+ *
+ * 数据源约定：
+ * - 未绑定 data_block 时，payload 为唯一数据源。
+ * - 绑定 data_block 后，data_block 为权威数据源；payload 仅作本地读写缓存。
+ *   所有写回操作（syncHeader / toByteArray）以 data_block 为准。
+ *   bindDataBlock() 会自动将已有 payload 转移至 block。
  */
 class zSectionTableElement {
 public:
+    enum class PayloadState {
+        Unknown = 0,
+        FromFile,
+        Dirty,
+        Detached,
+    };
+
     Elf64_Word name = 0;            ///< 节名在 `.shstrtab` 中的偏移。
     Elf64_Word type = SHT_NULL;     ///< 节类型（`SHT_*`）。
     Elf64_Xword flags = 0;          ///< 节标志（`SHF_*`）。
@@ -50,8 +63,9 @@ public:
     Elf64_Xword addralign = 1;      ///< 对齐约束 `sh_addralign`。
     Elf64_Xword entsize = 0;        ///< 表项大小 `sh_entsize`（若为表类型节）。
     std::string resolved_name;      ///< 解析后的节名字符串。
-    std::vector<uint8_t> payload;   ///< 节原始数据内容。
-    std::shared_ptr<zDataBlock> data_block; ///< 绑定的数据块（alias 共享）。
+    std::vector<uint8_t> payload;   ///< 节数据缓存（绑定 data_block 后仅作缓存，权威源为 block）。
+    std::shared_ptr<zDataBlock> data_block; ///< 绑定的数据块（alias 共享，绑定后为权威数据源）。
+    PayloadState payload_state = PayloadState::Unknown;
 
     virtual ~zSectionTableElement() = default;
 
@@ -105,6 +119,25 @@ public:
 
     /** @brief 从 section 的 offset/size 同步到 data block。 */
     void syncBlockFromSection();
+
+    /** @brief 标记 payload 已被修改。 */
+    void markPayloadDirty();
+
+    /** @brief 标记 payload 来自文件镜像。 */
+    void markPayloadFromFile();
+
+    /** @brief 标记 payload 脱离文件镜像。 */
+    void markPayloadDetached();
+
+    /** @brief 确保 payload 已从文件镜像加载（必要时回填）。 */
+    bool ensurePayloadFromFile(const std::vector<uint8_t>& file_image, const char* tag);
+
+    /** @brief 比较 payload 与文件镜像内容是否一致。 */
+    bool payloadMatchesFile(const std::vector<uint8_t>& file_image, bool* out_known) const;
+
+private:
+    bool readBytesFromFile(const std::vector<uint8_t>& file_image,
+                           std::vector<uint8_t>* out) const;
 };
 
 // ============================================================================
@@ -119,9 +152,10 @@ public:
     /**
      * @brief 向字符串表末尾追加一个以 `\0` 结尾的字符串。
      * @param value 要追加的字符串（不含末尾空字符）。
-     * @return 新字符串在表内的偏移。
+     * @param out_offset [输出] 新字符串在表内的偏移。
+     * @return true 成功，false 溢出（payload 超过 UINT32_MAX）。
      */
-    uint32_t addString(const std::string& value);
+    bool addString(const std::string& value, uint32_t* out_offset);
 
     /**
      * @brief 按偏移读取字符串指针。

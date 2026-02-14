@@ -36,11 +36,11 @@ public:
     /** @brief 检查 ELF 规范关系：`memsz >= filesz`。 */
     bool validateMemFileRelation() const;
 
-    /** @brief 返回文件范围末尾偏移：`offset + filesz`。 */
-    uint64_t fileEnd() const;
+    /** @brief 安全计算文件范围末尾偏移：`offset + filesz`，溢出时返回 false。 */
+    bool fileEnd(uint64_t* out) const;
 
-    /** @brief 返回虚拟地址范围末尾：`vaddr + memsz`。 */
-    uint64_t vaddrEnd() const;
+    /** @brief 安全计算虚拟地址范围末尾：`vaddr + memsz`，溢出时返回 false。 */
+    bool vaddrEnd(uint64_t* out) const;
 };
 
 #endif // OVERT_ZPROGRAM_TABLE_ELEMENT_H

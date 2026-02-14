@@ -1,4 +1,5 @@
 #include "zProgramTableElement.h"
+#include "zElfUtils.h"
 
 // 从 ELF 原始 Program Header 构建内部模型对象。
 zProgramTableElement zProgramTableElement::fromPhdr(const Elf64_Phdr& phdr) {
@@ -32,14 +33,32 @@ Elf64_Phdr zProgramTableElement::toPhdr() const {
 
 // 判断地址是否落在段虚拟地址区间内（左闭右开）。
 bool zProgramTableElement::containsVaddr(Elf64_Addr addr) const {
-    // Step 1: 判断地址是否落入 [vaddr, vaddr+memsz) 区间。
-    return memsz > 0 && addr >= vaddr && addr < vaddr + memsz;
+    // Step 1: memsz 为 0 时不包含任何地址。
+    if (memsz == 0) {
+        return false;
+    }
+    // Step 2: 安全计算区间终点，溢出时视为不包含。
+    uint64_t end = 0;
+    if (!add_u64_checked((uint64_t)vaddr, (uint64_t)memsz, &end)) {
+        return false;
+    }
+    // Step 3: 判断地址是否落入 [vaddr, end) 区间。
+    return addr >= vaddr && addr < end;
 }
 
 // 判断文件偏移是否落在段文件区间内（左闭右开）。
 bool zProgramTableElement::containsFileOffset(Elf64_Off off) const {
-    // Step 1: 判断偏移是否落入 [offset, offset+filesz) 区间。
-    return filesz > 0 && off >= offset && off < offset + filesz;
+    // Step 1: filesz 为 0 时不包含任何偏移。
+    if (filesz == 0) {
+        return false;
+    }
+    // Step 2: 安全计算区间终点，溢出时视为不包含。
+    uint64_t end = 0;
+    if (!add_u64_checked((uint64_t)offset, (uint64_t)filesz, &end)) {
+        return false;
+    }
+    // Step 3: 判断偏移是否落入 [offset, end) 区间。
+    return off >= offset && off < end;
 }
 
 // ELF 基础约束：段内存尺寸不得小于文件尺寸。
@@ -48,14 +67,14 @@ bool zProgramTableElement::validateMemFileRelation() const {
     return memsz >= filesz;
 }
 
-// 计算段文件区间结束位置。
-uint64_t zProgramTableElement::fileEnd() const {
-    // Step 1: 计算文件区间末尾（offset + filesz）。
-    return (uint64_t)offset + (uint64_t)filesz;
+// 安全计算段文件区间结束位置，溢出时返回 false。
+bool zProgramTableElement::fileEnd(uint64_t* out) const {
+    // Step 1: 使用安全加法计算文件区间末尾（offset + filesz）。
+    return add_u64_checked((uint64_t)offset, (uint64_t)filesz, out);
 }
 
-// 计算段虚拟地址区间结束位置。
-uint64_t zProgramTableElement::vaddrEnd() const {
-    // Step 1: 计算虚拟地址区间末尾（vaddr + memsz）。
-    return (uint64_t)vaddr + (uint64_t)memsz;
+// 安全计算段虚拟地址区间结束位置，溢出时返回 false。
+bool zProgramTableElement::vaddrEnd(uint64_t* out) const {
+    // Step 1: 使用安全加法计算虚拟地址区间末尾（vaddr + memsz）。
+    return add_u64_checked((uint64_t)vaddr, (uint64_t)memsz, out);
 }

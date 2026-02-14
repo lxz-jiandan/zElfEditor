@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 /**
@@ -62,34 +63,23 @@ struct ReconstructionContext {
     std::vector<zProgramTableElement> old_phdrs;
     std::vector<std::vector<size_t>> phdr_sections;
     std::vector<bool> phdr_has_header;
+    std::vector<std::vector<size_t>> original_phdr_sections;
+    std::vector<bool> original_phdr_has_header;
     bool old_sections_ready = false;
+    std::unordered_map<int64_t, uint64_t> original_dynamic_tags;
+    std::string error_message;  ///< 失败时的错误描述（供调用方诊断）。
 };
 
-/**
- * @brief Section 旧顺序对比器（用于稳定排序）
- */
-struct SectionIndexOffsetLess {
-    const std::vector<std::unique_ptr<zSectionTableElement>>* elements = nullptr;
-
-    bool operator()(size_t a, size_t b) const {
-        // Step 1: 边界保护。
-        if (!elements || a >= elements->size() || b >= elements->size()) {
-            return a < b;
-        }
-        const auto* sa = (*elements)[a].get();
-        const auto* sb = (*elements)[b].get();
-        // Step 2: 主键按 offset（若为 0 则回退 addr）。
-        const uint64_t ao = sa && sa->offset ? sa->offset : (sa ? (uint64_t)sa->addr : 0);
-        const uint64_t bo = sb && sb->offset ? sb->offset : (sb ? (uint64_t)sb->addr : 0);
-        if (ao != bo) {
-            return ao < bo;
-        }
-        // Step 3: 次键按名称保证稳定性。
-        const Elf64_Word an = sa ? sa->name : 0;
-        const Elf64_Word bn = sb ? sb->name : 0;
-        return an < bn;
+inline void set_reconstruction_error(ReconstructionContext* ctx, const std::string& msg) {
+    if (!ctx) {
+        return;
     }
-};
+    if (ctx->error_message.empty()) {
+        ctx->error_message = msg;
+    }
+}
+
+// SectionIndexOffsetLess 已迁移到 zElfUtils.h
 
 /**
  * @brief 以 offset+size 为键的块索引（用于 alias 合并）

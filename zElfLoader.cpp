@@ -29,10 +29,14 @@
 
 #include "zElf.h"
 #include "zElfLoader.h"
+#include "zElfUtils.h"
 #include "zLog.h"
 
 #include <algorithm>
 #include <cstdio>
+
+// 最大支持的 ELF 文件大小（512 MB）。
+static constexpr size_t kMaxElfFileSize = 512ULL * 1024 * 1024;
 
 namespace zElfLoader {
 
@@ -144,8 +148,11 @@ zElf::zElf(const char* elf_file_name) {
  */
 bool zElf::load_elf_file(const char* elf_path) {
     if (!elf_path) {
+        setLastError("elf_path is null");
         return false;
     }
+    clearLastError();
+    const std::string old_source = source_path_;
     source_path_ = elf_path;
     LOGI("开始加载 ELF：%s", elf_path);
 
@@ -153,6 +160,8 @@ bool zElf::load_elf_file(const char* elf_path) {
     FILE* fp = std::fopen(elf_path, "rb");
     if (!fp) {
         LOGE("Failed to open file: %s", elf_path);
+        setLastError(std::string("failed to open file: ") + elf_path);
+        resetOnLoadFailure(old_source);
         return false;
     }
 
@@ -162,25 +171,35 @@ bool zElf::load_elf_file(const char* elf_path) {
     std::fseek(fp, 0, SEEK_SET);
     if (size_signed <= 0) {
         std::fclose(fp);
-        file_image_.clear();
+        setLastError("file is empty or ftell failed");
+        resetOnLoadFailure(old_source);
         return false;  // 文件为空或 ftell 失败
     }
 
-    // Step 3: 读取整个文件到 file_image_。
+    // Step 3: 检查文件大小限制并读取整个文件到 file_image_。
     const size_t file_size = (size_t)size_signed;
+    if (file_size > kMaxElfFileSize) {
+        LOGE("文件超出最大限制：%zu > %zu", file_size, kMaxElfFileSize);
+        std::fclose(fp);
+        setLastError("file exceeds maximum supported size");
+        resetOnLoadFailure(old_source);
+        return false;
+    }
     file_image_.assign(file_size, 0);
     size_t read_size = std::fread(file_image_.data(), 1, file_size, fp);
     std::fclose(fp);
 
     if (read_size != file_size) {
-        file_image_.clear();
+        setLastError("failed to read complete file");
+        resetOnLoadFailure(old_source);
         return false;  // 读取不完整
     }
     LOGI("读取文件成功，大小=%zu 字节", file_size);
 
     // Step 4: 验证 ELF 格式并解析 Header。
     if (!header_model_.fromRaw(file_image_.data(), file_image_.size()) || !header_model_.isElf64AArch64()) {
-        file_image_.clear();
+        setLastError("invalid ELF64 AArch64 header");
+        resetOnLoadFailure(old_source);
         return false;  // 不是有效的 ELF64 + AArch64 文件
     }
     LOGI("ELF Header 解析完成：phoff=0x%llx shoff=0x%llx phnum=%u shnum=%u",
@@ -191,10 +210,16 @@ bool zElf::load_elf_file(const char* elf_path) {
 
     const Elf64_Ehdr& header = header_model_.raw;
 
-    // Step 5: 验证并解析 Program Header Table。
-    if ((uint64_t)header.e_phoff + (uint64_t)header.e_phentsize * header.e_phnum > file_image_.size()) {
-        file_image_.clear();
-        return false;  // PHT 超出文件范围
+    // Step 5: 验证并解析 Program Header Table（带溢出保护）。
+    {
+        uint64_t pht_total = 0, pht_end = 0;
+        if (!mul_u64_checked((uint64_t)header.e_phentsize, (uint64_t)header.e_phnum, &pht_total)
+            || !add_u64_checked((uint64_t)header.e_phoff, pht_total, &pht_end)
+            || pht_end > file_image_.size()) {
+            setLastError("program header table out of range");
+            resetOnLoadFailure(old_source);
+            return false;  // PHT 超出文件范围或溢出
+        }
     }
     ph_table_model_.fromRaw(reinterpret_cast<const Elf64_Phdr*>(file_image_.data() + header.e_phoff), header.e_phnum);
     LOGI("Program Header 解析完成：%u 个条目", header.e_phnum);
@@ -203,16 +228,23 @@ bool zElf::load_elf_file(const char* elf_path) {
     if (header.e_shnum == 0) {
         sh_table_model_.elements.clear();
     } else {
-        if ((uint64_t)header.e_shoff + (uint64_t)header.e_shentsize * header.e_shnum > file_image_.size()) {
-            file_image_.clear();
-            return false;  // SHT 超出文件范围
+        {
+            uint64_t sht_total = 0, sht_end = 0;
+            if (!mul_u64_checked((uint64_t)header.e_shentsize, (uint64_t)header.e_shnum, &sht_total)
+                || !add_u64_checked((uint64_t)header.e_shoff, sht_total, &sht_end)
+                || sht_end > file_image_.size()) {
+                setLastError("section header table out of range");
+                resetOnLoadFailure(old_source);
+                return false;  // SHT 超出文件范围或溢出
+            }
         }
         if (!sh_table_model_.fromRaw(file_image_.data(),
                                      file_image_.size(),
                                      reinterpret_cast<const Elf64_Shdr*>(file_image_.data() + header.e_shoff),
                                      header.e_shnum,
                                      header.e_shstrndx)) {
-            file_image_.clear();
+            setLastError("failed to parse section headers");
+            resetOnLoadFailure(old_source);
             return false;  // Section 解析失败
         }
         LOGI("Section Header 解析完成：%u 个条目，shstrndx=%u", header.e_shnum, header.e_shstrndx);
@@ -225,6 +257,20 @@ bool zElf::load_elf_file(const char* elf_path) {
     pending_blobs_.clear();        // 新加载的文件没有待注入数据
     LOGI("加载完成：%s", elf_path);
     return true;
+}
+
+void zElf::resetOnLoadFailure(const std::string& old_source) {
+    // Step 1: 清空文件镜像，避免半旧半新数据。
+    file_image_.clear();
+    // Step 2: 清空 Header/PHDR/SHT 模型。
+    header_model_ = zElfHeader{};
+    ph_table_model_.elements.clear();
+    sh_table_model_.elements.clear();
+    // Step 3: 清空待注入数据与布局规则。
+    pending_blobs_.clear();
+    layout_rules_ = LayoutRules{};
+    // Step 4: 回滚路径，避免指向失败的文件。
+    source_path_ = old_source;
 }
 
 // ============================================================================
@@ -363,7 +409,10 @@ uint64_t zElf::currentMaxFileEnd() const {
     uint64_t max_end = file_image_.size();
     for (const auto& ph : ph_table_model_.elements) {
         if (ph.type == PT_LOAD) {
-            max_end = std::max(max_end, ph.fileEnd());
+            uint64_t end = 0;
+            if (ph.fileEnd(&end)) {
+                max_end = std::max(max_end, end);
+            }
         }
     }
     return max_end;
@@ -402,7 +451,10 @@ uint64_t zElf::currentMaxLoadVaddrEnd() const {
     uint64_t max_end = 0;
     for (const auto& ph : ph_table_model_.elements) {
         if (ph.type == PT_LOAD) {
-            max_end = std::max(max_end, ph.vaddrEnd());
+            uint64_t end = 0;
+            if (ph.vaddrEnd(&end)) {
+                max_end = std::max(max_end, end);
+            }
         }
     }
     return max_end;

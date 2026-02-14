@@ -13,14 +13,95 @@
 
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
-// 前置声明，避免引入 zElf.h 造成循环依赖。
+// 前置声明，避免引入重型头文件。
 class zElf;
 class zProgramTableElement;
 class zSectionTableElement;
+class zElfSectionHeaderTable;
+
+// ============================================================================
+// 公共数据结构（从 zElf.h 迁入，供多模块共享）
+// ============================================================================
+
+/**
+ * @brief Section 身份标识（稳定键）
+ *
+ * 用于在"新增/删除 section"情况下保持布局规则稳定。
+ */
+struct zSectionIdentity {
+    bool valid = false;
+    bool has_name = false;
+    std::string name;
+    Elf64_Word type = SHT_NULL;
+    Elf64_Xword flags = 0;
+    Elf64_Off offset = 0;
+    Elf64_Xword size = 0;
+    Elf64_Xword addralign = 0;
+    uint32_t ordinal = 0;
+};
+
+/**
+ * @brief Section -> PT_LOAD 映射规则
+ */
+struct zSectionLoadRule {
+    zSectionIdentity id;
+    int load_index = -1;
+    Elf64_Xword load_flags = 0;
+    Elf64_Off load_offset = 0;
+    Elf64_Xword load_filesz = 0;
+};
+
+// ============================================================================
+// 统一错误类型
+// ============================================================================
+
+/**
+ * @brief ELF 操作统一错误类型。
+ *
+ * 为各模块提供结构化的错误码与消息，替代裸 bool 返回值。
+ */
+struct ElfError {
+    enum Code {
+        OK = 0,
+        INVALID_ARGUMENT,
+        INVALID_FORMAT,
+        OUT_OF_RANGE,
+        OVERFLOW,
+        SECTION_NOT_FOUND,
+        SEGMENT_NOT_FOUND,
+        RECONSTRUCTION_FAILED,
+        IO_ERROR,
+        INTERNAL_ERROR,
+    };
+    Code code = OK;
+    std::string message;
+
+    bool ok() const { return code == OK; }
+    explicit operator bool() const { return code == OK; }
+
+    static ElfError success() { return {OK, {}}; }
+    static ElfError make(Code c, const std::string& msg) { return {c, msg}; }
+};
+
+// ============================================================================
+// Section 排序比较器（多模块共享）
+// ============================================================================
+
+/**
+ * @brief Section 按 offset/addr 排序的比较器。
+ *
+ * 用于 build_section_ordinals / build_section_identity_cache / buildLayoutRulesFromCurrent 等。
+ */
+struct SectionIndexOffsetLess {
+    const std::vector<std::unique_ptr<zSectionTableElement>>* elements = nullptr;
+
+    bool operator()(size_t a, size_t b) const;
+};
 
 // ============================================================================
 // 常量：内核 elf.h 中未定义的动态标签
@@ -41,28 +122,11 @@ constexpr Elf64_Sxword DT_ANDROID_RELA_TAG     = 0x60000011;
 constexpr Elf64_Sxword DT_ANDROID_RELASZ_TAG   = 0x60000012;
 
 // ============================================================================
-// 纯工具函数（inline，无外部类型依赖）
+// 纯工具函数（inline）
 // ============================================================================
 
-// 通用向上对齐工具。
-inline uint64_t align_up_u64(uint64_t value, uint64_t align) {
-    // Step 1: 对齐值为 0 时直接返回原值。
-    if (align == 0) {
-        return value;
-    }
-    // Step 2: 计算向上对齐后的结果。
-    return ((value + align - 1) / align) * align;
-}
-
-// 通用向上对齐工具（Elf64_Off 版本）。
-inline Elf64_Off align_up_off(Elf64_Off value, Elf64_Off align) {
-    // Step 1: 对齐值为 0 时直接返回原值。
-    if (align == 0) {
-        return value;
-    }
-    // Step 2: 计算向上对齐后的结果。
-    return ((value + align - 1) / align) * align;
-}
+// 判断节是否占有文件空间（排除 NULL/NOBITS/空节）。
+bool is_file_backed_section(const zSectionTableElement* sec);
 
 // 安全加法：检测 uint64 溢出。
 inline bool add_u64_checked(uint64_t a, uint64_t b, uint64_t* out) {
@@ -76,6 +140,58 @@ inline bool add_u64_checked(uint64_t a, uint64_t b, uint64_t* out) {
     }
     *out = a + b;
     return true;
+}
+
+// 安全乘法：检测 uint64 溢出。
+inline bool mul_u64_checked(uint64_t a, uint64_t b, uint64_t* out) {
+    if (!out) {
+        return false;
+    }
+    if (a != 0 && b > std::numeric_limits<uint64_t>::max() / a) {
+        return false;
+    }
+    *out = a * b;
+    return true;
+}
+
+// 通用向上对齐工具（带溢出保护）。
+inline uint64_t align_up_u64(uint64_t value, uint64_t align) {
+    // Step 1: 对齐值为 0 时直接返回原值。
+    if (align == 0) {
+        return value;
+    }
+    // Step 2: 计算余数，若已对齐则返回原值。
+    const uint64_t remainder = value % align;
+    if (remainder == 0) {
+        return value;
+    }
+    // Step 3: 计算需要补齐的增量，并检查溢出。
+    const uint64_t add = align - remainder;
+    uint64_t out = 0;
+    if (!add_u64_checked(value, add, &out)) {
+        return std::numeric_limits<uint64_t>::max();
+    }
+    return out;
+}
+
+// 通用向上对齐工具（Elf64_Off 版本，带溢出保护）。
+inline Elf64_Off align_up_off(Elf64_Off value, Elf64_Off align) {
+    // Step 1: 对齐值为 0 时直接返回原值。
+    if (align == 0) {
+        return value;
+    }
+    // Step 2: 计算余数，若已对齐则返回原值。
+    const uint64_t remainder = (uint64_t)value % (uint64_t)align;
+    if (remainder == 0) {
+        return value;
+    }
+    // Step 3: 计算需要补齐的增量，并检查溢出。
+    const uint64_t add = (uint64_t)align - remainder;
+    uint64_t out = 0;
+    if (!add_u64_checked((uint64_t)value, add, &out)) {
+        return (Elf64_Off)std::numeric_limits<uint64_t>::max();
+    }
+    return (Elf64_Off)out;
 }
 
 // 判断两个区间是否重叠。
@@ -198,5 +314,23 @@ bool read_dynamic_entries_from_phdr(
         Elf64_Xword* out_size,
         bool* out_has_pt_dynamic,
         std::string* error);
+
+// ============================================================================
+// Section 身份与排序共享函数（声明于此，实现在 zElfUtils.cpp）
+// ============================================================================
+
+// 组合 name/type/flags 形成分组 key（用于 ordinal 计算）。
+std::string build_identity_group_key(const zSectionTableElement* sec);
+
+// 组装 section 的稳定身份标识。
+zSectionIdentity build_section_identity(const zSectionTableElement* sec, uint32_t ordinal);
+
+// 为 section 表中的所有节计算 ordinal（同 name/type/flags 组内递增）。
+void build_section_ordinals(const zElfSectionHeaderTable& sh_table,
+                            std::vector<uint32_t>* out_ordinals);
+
+// 为 section 表中的所有节生成完整身份缓存。
+void build_section_identity_cache(const zElfSectionHeaderTable& sh_table,
+                                  std::vector<zSectionIdentity>* out_ids);
 
 #endif // OVERT_ZELF_UTILS_H

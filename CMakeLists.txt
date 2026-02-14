@@ -13,5 +13,8 @@ add_executable(zElfEditor main.cpp
         zElfLoader.cpp
         zElfUtils.cpp
         zElfReconstruction.cpp
+        zElfReconstructionLayout.cpp
+        zElfReconstructionPhdr.cpp
+        zElfReconstructionDynamic.cpp
         zLog.cpp
         )
