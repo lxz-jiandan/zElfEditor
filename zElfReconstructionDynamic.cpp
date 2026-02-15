@@ -24,49 +24,61 @@
 #include <string>
 #include <unordered_map>
 
+/**
+ * @brief 读取节字节。
+ * @param sec 目标 Section 对象。
+ * @param file_image ELF 文件镜像字节。
+ * @param out 输出结果容器。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool read_section_bytes(const zSectionTableElement* sec,
                         const std::vector<uint8_t>& file_image,
                         std::vector<uint8_t>* out) {
-    // Step 1: 校验输入并清空输出（用于避免残留数据）。
     if (!sec || !out) {
         return false;
     }
-    out->clear();
-    // Step 2: NOBITS 或空节直接返回空 payload（用于保持语义一致）。
-    if (sec->type == SHT_NOBITS || sec->size == 0) {
-        return true;
+    return sec->readBytes(file_image, out);
+}
+
+/**
+ * @brief 判断 section 的 payload 是否与文件镜像一致。
+ * @param sec 目标 section（可为 nullptr）。
+ * @param file_image ELF 文件镜像字节。
+ * @param out_known [输出] 是否完成了可比对检查。
+ * @return 一致或无法判断时返回 true；明确不一致返回 false。
+ */
+bool section_payload_matches_file(const zSectionTableElement* sec,
+                                  const std::vector<uint8_t>& file_image,
+                                  bool* out_known) {
+    if (out_known) {
+        *out_known = false;
     }
-    // Step 3: 若绑定 data block，优先使用 block 数据。
-    if (sec->data_block) {
-        const auto* block = sec->data_block.get();
-        if (block->has_payload) {
-            if (block->payload.size() != block->size) {
-                return false;
-            }
-            *out = block->payload;
-            return true;
+    if (!sec || sec->type == SHT_NOBITS || sec->size == 0) {
+        if (out_known) {
+            *out_known = true;
         }
-        const uint64_t begin = block->offset;
-        const uint64_t end = begin + block->size;
-        if (end > file_image.size()) {
-            return false;
-        }
-        out->assign(file_image.begin() + (size_t)begin, file_image.begin() + (size_t)end);
         return true;
     }
-    // Step 4: 优先使用已解析的 payload，避免重复从 file_image 拷贝。
-    if (!sec->payload.empty()) {
-        *out = sec->payload;
+    if (!sec->data_block || !sec->data_block->has_payload) {
         return true;
     }
-    // Step 5: 回退到原始 file_image 范围读取（用于未解析 payload 的节）。
-    const uint64_t begin = sec->offset;
-    const uint64_t end = begin + sec->size;
-    if (end > file_image.size()) {
+    const uint64_t begin = sec->data_block->offset;
+    const uint64_t size = sec->data_block->size;
+    const uint64_t end = begin + size;
+    if (begin > file_image.size() || end > file_image.size() || end < begin) {
+        return true;
+    }
+    if (out_known) {
+        *out_known = true;
+    }
+    const auto& payload = sec->data_block->payload;
+    if (payload.size() != size) {
         return false;
     }
-    out->assign(file_image.begin() + (size_t)begin, file_image.begin() + (size_t)end);
-    return true;
+    if (payload.empty()) {
+        return true;
+    }
+    return std::memcmp(payload.data(), file_image.data() + begin, payload.size()) == 0;
 }
 
 namespace {
@@ -78,9 +90,27 @@ bool map_old_addr_to_new(const ReconstructionContext* ctx,
                          uint64_t* out_new,
                          size_t* out_sec_idx);
 
+/**
+ * @brief 获取 section payload 的字节大小。
+ * @param sec 目标 section。
+ * @return 返回 payload 大小；无 payload 返回 0。
+ */
+size_t section_payload_size(const zSectionTableElement* sec) {
+    if (!sec || !sec->data_block || !sec->data_block->has_payload) {
+        return 0;
+    }
+    return sec->data_block->payload.size();
+}
+
 // is_file_backed_section、build_identity_group_key、build_section_identity、
 // build_section_identity_cache 已迁移到 zElfUtils.h/cpp。
 
+/**
+ * @brief 判断布局规则身份与当前 section 身份是否基础匹配。
+ * @param rule 布局规则中的 section 身份。
+ * @param cur 当前 section 身份。
+ * @return 基础字段匹配返回 true，否则返回 false。
+ */
 bool base_identity_match(const zSectionIdentity& rule, const zSectionIdentity& cur) {
     // Step 1: 基础字段无效时直接失败。
     if (!rule.valid || !cur.valid) {
@@ -94,6 +124,11 @@ bool base_identity_match(const zSectionIdentity& rule, const zSectionIdentity& c
     return rule.type == cur.type && rule.flags == cur.flags;
 }
 // SysV ELF hash.
+/**
+ * @brief 计算 SysV ELF 哈希值。
+ * @param name 符号名称字符串。
+ * @return 返回 SysV ELF hash 值。
+ */
 uint32_t elf_hash_name(const char* name) {
     // Step 1: 初始化 hash 累加器（SysV ELF hash 初值为 0）。
     uint32_t h = 0;
@@ -111,6 +146,11 @@ uint32_t elf_hash_name(const char* name) {
 }
 
 // GNU hash.
+/**
+ * @brief 计算 GNU hash 值。
+ * @param name 符号名称字符串。
+ * @return 返回 GNU hash 值。
+ */
 uint32_t gnu_hash_name(const char* name) {
     // Step 1: 初始化 hash 种子（GNU hash 初值为 5381）。
     uint32_t h = 5381U;
@@ -122,6 +162,11 @@ uint32_t gnu_hash_name(const char* name) {
     return h;
 }
 
+/**
+ * @brief 读取小端序 32 位整数。
+ * @param p 指向 4 字节小端数据的指针。
+ * @return 返回解析出的 32 位值。
+ */
 uint32_t read_u32_le(const uint8_t* p) {
     // Step 1: 按小端顺序拼接 4 字节，得到 32 位数。
     return (uint32_t)p[0] |
@@ -130,6 +175,12 @@ uint32_t read_u32_le(const uint8_t* p) {
            ((uint32_t)p[3] << 24);
 }
 
+/**
+ * @brief 写入小端序 32 位整数并推进指针。
+ * @param out [输入/输出] 输出指针地址，写入后向后移动 4 字节。
+ * @param value 要写入的 32 位值。
+ * @return 无返回值。
+ */
 void write_u32_le(uint8_t** out, uint32_t value) {
     // Step 1: 校验输出指针，避免写入空地址。
     if (!out || !*out) {
@@ -141,6 +192,11 @@ void write_u32_le(uint8_t** out, uint32_t value) {
     *out += sizeof(uint32_t);
 }
 
+/**
+ * @brief 获取重定位 section 的标准条目大小。
+ * @param type 重定位 section 类型（SHT_REL/SHT_RELA）。
+ * @return 返回条目大小；未知类型返回 0。
+ */
 size_t expected_relocation_entry_size(Elf64_Word type) {
     // Step 1: 根据重定位类型返回标准条目大小。
     if (type == SHT_RELA) {
@@ -154,6 +210,14 @@ size_t expected_relocation_entry_size(Elf64_Word type) {
 
 size_t calc_relocation_count(const zSectionTableElement* sec);
 
+/**
+ * @brief 更新relocation节metadata。
+ * @param sec 目标 Section 对象。
+ * @param allow_update 是否允许update。
+ * @param tag 诊断标签。
+ * @param out_count 输出count。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool update_relocation_section_metadata(zSectionTableElement* sec,
                                         bool allow_update,
                                         const char* tag,
@@ -195,6 +259,12 @@ bool update_relocation_section_metadata(zSectionTableElement* sec,
     return true;
 }
 
+/**
+ * @brief 重建GOTPLTRELAmetadata。
+ * @param sh_table Section Header 表模型。
+ * @param file_image ELF 文件镜像字节。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool rebuild_got_plt_rela_metadata(zElfSectionHeaderTable& sh_table,
                                    const std::vector<uint8_t>& file_image) {
     // Step 1: 定位常见的 GOT/PLT/RELA 相关节。
@@ -215,55 +285,55 @@ bool rebuild_got_plt_rela_metadata(zElfSectionHeaderTable& sh_table,
     auto* rel_dyn_sec = rel_dyn_idx >= 0 ? sh_table.get((size_t)rel_dyn_idx) : nullptr;
 
     // Step 2: 确保 payload 已加载（避免空 payload 导致 size 归零）。
-    if (plt_sec && !plt_sec->ensurePayloadFromFile(file_image, ".plt")) {
+    if (plt_sec && !plt_sec->ensureBlockPayloadFromFile(file_image, ".plt")) {
         return false;
     }
-    if (got_sec && !got_sec->ensurePayloadFromFile(file_image, ".got")) {
+    if (got_sec && !got_sec->ensureBlockPayloadFromFile(file_image, ".got")) {
         return false;
     }
-    if (gotplt_sec && !gotplt_sec->ensurePayloadFromFile(file_image, ".got.plt")) {
+    if (gotplt_sec && !gotplt_sec->ensureBlockPayloadFromFile(file_image, ".got.plt")) {
         return false;
     }
-    if (rela_plt_sec && !rela_plt_sec->ensurePayloadFromFile(file_image, ".rela.plt")) {
+    if (rela_plt_sec && !rela_plt_sec->ensureBlockPayloadFromFile(file_image, ".rela.plt")) {
         return false;
     }
-    if (rel_plt_sec && !rel_plt_sec->ensurePayloadFromFile(file_image, ".rel.plt")) {
+    if (rel_plt_sec && !rel_plt_sec->ensureBlockPayloadFromFile(file_image, ".rel.plt")) {
         return false;
     }
-    if (rela_dyn_sec && !rela_dyn_sec->ensurePayloadFromFile(file_image, ".rela.dyn")) {
+    if (rela_dyn_sec && !rela_dyn_sec->ensureBlockPayloadFromFile(file_image, ".rela.dyn")) {
         return false;
     }
-    if (rel_dyn_sec && !rel_dyn_sec->ensurePayloadFromFile(file_image, ".rel.dyn")) {
+    if (rel_dyn_sec && !rel_dyn_sec->ensureBlockPayloadFromFile(file_image, ".rel.dyn")) {
         return false;
     }
 
     // Step 3: 判断 payload 是否有变化（变化时允许修正元数据）。
     bool known = false;
-    const bool plt_unchanged = plt_sec ? plt_sec->payloadMatchesFile(file_image, &known) : true;
+    const bool plt_unchanged = plt_sec ? section_payload_matches_file(plt_sec, file_image, &known) : true;
     const bool allow_update_plt = known && !plt_unchanged;
 
     known = false;
-    const bool got_unchanged = got_sec ? got_sec->payloadMatchesFile(file_image, &known) : true;
+    const bool got_unchanged = got_sec ? section_payload_matches_file(got_sec, file_image, &known) : true;
     const bool allow_update_got = known && !got_unchanged;
 
     known = false;
-    const bool gotplt_unchanged = gotplt_sec ? gotplt_sec->payloadMatchesFile(file_image, &known) : true;
+    const bool gotplt_unchanged = gotplt_sec ? section_payload_matches_file(gotplt_sec, file_image, &known) : true;
     const bool allow_update_gotplt = known && !gotplt_unchanged;
 
     known = false;
-    const bool rela_plt_unchanged = rela_plt_sec ? rela_plt_sec->payloadMatchesFile(file_image, &known) : true;
+    const bool rela_plt_unchanged = rela_plt_sec ? section_payload_matches_file(rela_plt_sec, file_image, &known) : true;
     const bool allow_update_rela_plt = known && !rela_plt_unchanged;
 
     known = false;
-    const bool rel_plt_unchanged = rel_plt_sec ? rel_plt_sec->payloadMatchesFile(file_image, &known) : true;
+    const bool rel_plt_unchanged = rel_plt_sec ? section_payload_matches_file(rel_plt_sec, file_image, &known) : true;
     const bool allow_update_rel_plt = known && !rel_plt_unchanged;
 
     known = false;
-    const bool rela_dyn_unchanged = rela_dyn_sec ? rela_dyn_sec->payloadMatchesFile(file_image, &known) : true;
+    const bool rela_dyn_unchanged = rela_dyn_sec ? section_payload_matches_file(rela_dyn_sec, file_image, &known) : true;
     const bool allow_update_rela_dyn = known && !rela_dyn_unchanged;
 
     known = false;
-    const bool rel_dyn_unchanged = rel_dyn_sec ? rel_dyn_sec->payloadMatchesFile(file_image, &known) : true;
+    const bool rel_dyn_unchanged = rel_dyn_sec ? section_payload_matches_file(rel_dyn_sec, file_image, &known) : true;
     const bool allow_update_rel_dyn = known && !rel_dyn_unchanged;
 
     // Step 4: 自动统计/修正 RELA/REL 元数据。
@@ -283,9 +353,10 @@ bool rebuild_got_plt_rela_metadata(zElfSectionHeaderTable& sh_table,
                                       : 16;
         size_t plt_reloc_count = rela_plt_count > 0 ? rela_plt_count : rel_plt_count;
         size_t plt0_units = 0;
-        if (plt_entry_size > 0 && (plt_sec->payload.size() % plt_entry_size) == 0 &&
+        const size_t plt_payload_size = section_payload_size(plt_sec);
+        if (plt_entry_size > 0 && (plt_payload_size % plt_entry_size) == 0 &&
             plt_reloc_count > 0) {
-            const size_t total_units = plt_sec->payload.size() / plt_entry_size;
+            const size_t total_units = plt_payload_size / plt_entry_size;
             if (total_units > plt_reloc_count) {
                 const size_t candidates[] = {1, 2, 3, 4};
                 for (size_t cand : candidates) {
@@ -301,12 +372,12 @@ bool rebuild_got_plt_rela_metadata(zElfSectionHeaderTable& sh_table,
             plt->setEntrySize(plt_entry_size);
         }
         if (allow_update_plt && plt_sec->entsize == 0 &&
-            (plt_sec->payload.size() % plt_entry_size) == 0) {
+            (plt_payload_size % plt_entry_size) == 0) {
             plt_sec->entsize = plt_entry_size;
             LOGD("自动修正 PLT entsize：.plt entsize=%zu", plt_entry_size);
         }
         LOGD(".plt 统计：size=0x%llx reloc=%zu plt0_units=%zu entry_size=%zu",
-             (unsigned long long)plt_sec->payload.size(),
+             (unsigned long long)plt_payload_size,
              plt_reloc_count,
              plt0_units,
              plt_entry_size);
@@ -319,18 +390,19 @@ bool rebuild_got_plt_rela_metadata(zElfSectionHeaderTable& sh_table,
         if (auto* got = dynamic_cast<zGotSection*>(got_sec)) {
             count = got->entryCount();
         }
-        if (count == 0 && got_sec->payload.size() % entry_size == 0) {
-            count = got_sec->payload.size() / entry_size;
+        const size_t got_payload_size = section_payload_size(got_sec);
+        if (count == 0 && got_payload_size % entry_size == 0) {
+            count = got_payload_size / entry_size;
         }
         if (allow_update_got && got_sec->entsize == 0 &&
-            got_sec->payload.size() % entry_size == 0) {
+            got_payload_size % entry_size == 0) {
             got_sec->entsize = entry_size;
             LOGD("自动修正 GOT entsize：.got entsize=%zu", entry_size);
         }
         LOGD(".got 统计：count=%zu entry_size=%zu size=0x%llx",
              count,
              entry_size,
-             (unsigned long long)got_sec->payload.size());
+             (unsigned long long)got_payload_size);
     }
 
     if (gotplt_sec && gotplt_sec->size > 0) {
@@ -339,24 +411,30 @@ bool rebuild_got_plt_rela_metadata(zElfSectionHeaderTable& sh_table,
         if (auto* got = dynamic_cast<zGotSection*>(gotplt_sec)) {
             count = got->entryCount();
         }
-        if (count == 0 && gotplt_sec->payload.size() % entry_size == 0) {
-            count = gotplt_sec->payload.size() / entry_size;
+        const size_t gotplt_payload_size = section_payload_size(gotplt_sec);
+        if (count == 0 && gotplt_payload_size % entry_size == 0) {
+            count = gotplt_payload_size / entry_size;
         }
         if (allow_update_gotplt && gotplt_sec->entsize == 0 &&
-            gotplt_sec->payload.size() % entry_size == 0) {
+            gotplt_payload_size % entry_size == 0) {
             gotplt_sec->entsize = entry_size;
             LOGD("自动修正 GOT entsize：.got.plt entsize=%zu", entry_size);
         }
         LOGD(".got.plt 统计：count=%zu entry_size=%zu size=0x%llx",
              count,
              entry_size,
-             (unsigned long long)gotplt_sec->payload.size());
+             (unsigned long long)gotplt_payload_size);
     }
 
     // Step 7: 完成 GOT/PLT/RELA 自动化统计。
     return true;
 }
 
+/**
+ * @brief 计算重定位条目数量（优先解析结果，回退 size/entsize）。
+ * @param sec 重定位 section。
+ * @return 返回条目数量；无法判断返回 0。
+ */
 size_t calc_relocation_count(const zSectionTableElement* sec) {
     // Step 1: 空指针直接返回 0。
     if (!sec) {
@@ -378,6 +456,16 @@ size_t calc_relocation_count(const zSectionTableElement* sec) {
 }
 
 
+/**
+ * @brief 构建 SysV 哈希表 buckets 与 chains。
+ * @param dynsym 动态符号表。
+ * @param dynstr 动态字符串表。
+ * @param nbucket bucket 数量。
+ * @param head_insert 是否采用头插入策略。
+ * @param buckets [输出] bucket 数组。
+ * @param chains [输出] chain 数组。
+ * @return 无返回值。
+ */
 void build_sysv_hash_tables(const zSymbolSection& dynsym,
                             const zStrTabSection& dynstr,
                             uint32_t nbucket,
@@ -416,6 +504,11 @@ void build_sysv_hash_tables(const zSymbolSection& dynsym,
     }
 }
 
+/**
+ * @brief 选择只读 PT_LOAD 的索引（无则回退为首个 PT_LOAD）。
+ * @param phs Program Header 列表。
+ * @return 返回段索引；找不到返回 -1。
+ */
 int select_ro_load_index(const std::vector<zProgramTableElement>& phs) {
     // Step 1: 优先查找只读 PT_LOAD（R 且非 W），避免污染可写段。
     int ro_idx = -1;
@@ -442,6 +535,19 @@ int select_ro_load_index(const std::vector<zProgramTableElement>& phs) {
     return ro_idx;
 }
 
+/**
+ * @brief 尝试将 section 放置到指定 PT_LOAD 内的游标位置。
+ * @param phs Program Header 列表（可写）。
+ * @param idx 目标 PT_LOAD 索引。
+ * @param sec 目标 section（写入其元数据）。
+ * @param payload section payload 字节。
+ * @param type section 类型。
+ * @param entsize 条目大小（若适用）。
+ * @param link 关联 section 索引。
+ * @param file_align 文件布局对齐粒度。
+ * @param io_cursor [输入/输出] 文件游标位置。
+ * @return 放置成功返回 true，否则返回 false。
+ */
 bool try_place_in_load(std::vector<zProgramTableElement>& phs,
                        size_t idx,
                        zSectionTableElement* sec,
@@ -480,13 +586,16 @@ bool try_place_in_load(std::vector<zProgramTableElement>& phs,
     // Step 5: 回填 section 元数据并同步 header，建立 offset/vaddr 映射。
     sec->type = type;
     sec->flags |= SHF_ALLOC;
-    sec->payload = payload;
+    sec->setBlockPayload(payload);
     sec->size = (Elf64_Xword)payload.size();
     sec->addralign = file_align;
     sec->entsize = entsize;
     sec->link = link;
     sec->offset = cur;
     sec->addr = (Elf64_Addr)(ph.vaddr + (sec->offset - ph.offset));
+    if (sec->data_block) {
+        sec->data_block->offset = sec->offset;
+    }
     sec->syncHeader();
 
     // Step 6: 扩展段 filesz/memsz（如有必要），保持 memsz >= filesz。
@@ -502,6 +611,18 @@ bool try_place_in_load(std::vector<zProgramTableElement>& phs,
     return true;
 }
 
+/**
+ * @brief 优先将 section 放到只读 PT_LOAD 末尾，失败则回退到最后一个 PT_LOAD。
+ * @param phs Program Header 列表（可写）。
+ * @param sec 目标 section（写入其元数据）。
+ * @param payload section payload 字节。
+ * @param type section 类型。
+ * @param entsize 条目大小（若适用）。
+ * @param link 关联 section 索引。
+ * @param file_align 文件布局对齐粒度。
+ * @param io_cursor [输入/输出] 文件游标位置。
+ * @return 放置成功返回 true，否则返回 false。
+ */
 bool place_section_at_ro_end(std::vector<zProgramTableElement>& phs,
                              zSectionTableElement* sec,
                              const std::vector<uint8_t>& payload,
@@ -530,6 +651,11 @@ bool place_section_at_ro_end(std::vector<zProgramTableElement>& phs,
     return false;
 }
 
+/**
+ * @brief 查找动态节。
+ * @param sh_table Section Header 表模型。
+ * @return 返回对象指针（失败返回 nullptr）。
+ */
 zDynamicSection* find_dynamic_section(zElfSectionHeaderTable& sh_table) {
     // Step 1: 优先按名称查找 .dynamic。
     const int idx = sh_table.findByName(".dynamic");
@@ -546,6 +672,12 @@ zDynamicSection* find_dynamic_section(zElfSectionHeaderTable& sh_table) {
     return nullptr;
 }
 
+/**
+ * @brief 查找节按名称。
+ * @param sh_table Section Header 表模型。
+ * @param name 名称字符串。
+ * @return 返回对象指针（失败返回 nullptr）。
+ */
 const zSectionTableElement* find_section_by_name(const zElfSectionHeaderTable& sh_table,
                                                  const char* name) {
     // Step 1: 空名称直接返回。
@@ -557,6 +689,14 @@ const zSectionTableElement* find_section_by_name(const zElfSectionHeaderTable& s
     return idx >= 0 ? sh_table.get((size_t)idx) : nullptr;
 }
 
+/**
+ * @brief 按名称前缀查找 section（可选 type 约束）。
+ * @param sh_table Section Header 表模型。
+ * @param prefix 名称前缀。
+ * @param type 期望的 section 类型。
+ * @param require_type 是否强制匹配 type。
+ * @return 找到返回 section 指针，否则返回 nullptr。
+ */
 const zSectionTableElement* find_section_by_prefix_type(const zElfSectionHeaderTable& sh_table,
                                                         const char* prefix,
                                                         Elf64_Word type,
@@ -581,6 +721,12 @@ const zSectionTableElement* find_section_by_prefix_type(const zElfSectionHeaderT
     return nullptr;
 }
 
+/**
+ * @brief 查找relocation动态节。
+ * @param sh_table Section Header 表模型。
+ * @param type 类型枚举值。
+ * @return 返回对象指针（失败返回 nullptr）。
+ */
 const zSectionTableElement* find_relocation_dyn_section(const zElfSectionHeaderTable& sh_table,
                                                         Elf64_Word type) {
     // Step 1: 优先查找 .rela.dyn/.rel.dyn。
@@ -609,6 +755,12 @@ const zSectionTableElement* find_relocation_dyn_section(const zElfSectionHeaderT
     return nullptr;
 }
 
+/**
+ * @brief 查找relocationPLT节。
+ * @param sh_table Section Header 表模型。
+ * @param type 类型枚举值。
+ * @return 返回对象指针（失败返回 nullptr）。
+ */
 const zSectionTableElement* find_relocation_plt_section(const zElfSectionHeaderTable& sh_table,
                                                         Elf64_Word type) {
     // Step 1: 优先匹配 .rela.plt/.rel.plt 前缀（含 .plt.sec 变体）。
@@ -616,6 +768,14 @@ const zSectionTableElement* find_relocation_plt_section(const zElfSectionHeaderT
     return find_section_by_prefix_type(sh_table, prefix, type, true);
 }
 
+/**
+ * @brief 若动态表已有指定 tag，则更新其值。
+ * @param dynamic_sec 动态节对象。
+ * @param tag 动态表 tag。
+ * @param value 需要写入的值。
+ * @param io_changed [输入/输出] 是否发生修改。
+ * @return 找到并处理返回 true，否则返回 false。
+ */
 bool update_dynamic_entry_if_present(zDynamicSection* dynamic_sec,
                                      Elf64_Sxword tag,
                                      Elf64_Xword value,
@@ -642,6 +802,14 @@ bool update_dynamic_entry_if_present(zDynamicSection* dynamic_sec,
     return false;
 }
 
+/**
+ * @brief 若动态表缺少指定 tag，则插入新条目。
+ * @param dynamic_sec 动态节对象。
+ * @param tag 动态表 tag。
+ * @param value 需要写入的值。
+ * @param io_changed [输入/输出] 是否发生修改。
+ * @return 插入成功返回 true，已存在或失败返回 false。
+ */
 bool insert_dynamic_entry_if_missing(zDynamicSection* dynamic_sec,
                                      Elf64_Sxword tag,
                                      Elf64_Xword value,
@@ -688,6 +856,16 @@ bool insert_dynamic_entry_if_missing(zDynamicSection* dynamic_sec,
     return true;
 }
 
+/**
+ * @brief 更新动态条目；必要时按策略插入缺失条目。
+ * @param dynamic_sec 动态节对象。
+ * @param tag 动态表 tag。
+ * @param value 需要写入的值。
+ * @param tag_name 诊断用的 tag 名称字符串。
+ * @param allow_insert 是否允许插入缺失条目。
+ * @param io_changed [输入/输出] 是否发生修改。
+ * @return 更新或插入成功返回 true，否则返回 false。
+ */
 bool update_or_insert_dynamic_entry(zDynamicSection* dynamic_sec,
                                     Elf64_Sxword tag,
                                     Elf64_Xword value,
@@ -708,6 +886,12 @@ bool update_or_insert_dynamic_entry(zDynamicSection* dynamic_sec,
     return false;
 }
 
+/**
+ * @brief 查找节索引按ptr。
+ * @param sh_table Section Header 表模型。
+ * @param sec 目标 Section 对象。
+ * @return 返回索引（未找到时为无效值）。
+ */
 size_t find_section_index_by_ptr(const zElfSectionHeaderTable& sh_table,
                                  const zSectionTableElement* sec) {
     // Step 1: 线性扫描找指针匹配索引。
@@ -722,6 +906,12 @@ size_t find_section_index_by_ptr(const zElfSectionHeaderTable& sh_table,
     return sh_table.elements.size();
 }
 
+/**
+ * @brief 判断原始动态表是否包含指定 tag。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @param tag 动态表 tag。
+ * @return 存在返回 true，否则返回 false。
+ */
 bool has_original_dynamic_tag(const ReconstructionContext* ctx, Elf64_Sxword tag) {
     // Step 1: 校验上下文。
     if (!ctx) {
@@ -731,6 +921,12 @@ bool has_original_dynamic_tag(const ReconstructionContext* ctx, Elf64_Sxword tag
     return ctx->original_dynamic_tags.find(tag) != ctx->original_dynamic_tags.end();
 }
 
+/**
+ * @brief 判断当前 section 是否已在布局规则中出现。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @param cur_id 当前 section 的身份信息。
+ * @return 在规则中返回 true，否则返回 false。
+ */
 bool is_section_in_layout_rules(const ReconstructionContext* ctx,
                                 const zSectionIdentity& cur_id) {
     // Step 1: 无规则时按“已存在”处理（避免意外插入）。
@@ -746,6 +942,14 @@ bool is_section_in_layout_rules(const ReconstructionContext* ctx,
     return false;
 }
 
+/**
+ * @brief 判断某 section 相关的动态 tag 是否允许插入。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @param sh_table Section Header 表模型。
+ * @param sec 目标 section。
+ * @param tag 动态表 tag。
+ * @return 允许插入返回 true，否则返回 false。
+ */
 bool should_allow_insert_for_section(const ReconstructionContext* ctx,
                                      const zElfSectionHeaderTable& sh_table,
                                      const zSectionTableElement* sec,
@@ -784,6 +988,14 @@ bool should_allow_insert_for_section(const ReconstructionContext* ctx,
     return true;
 }
 
+/**
+ * @brief 根据旧->新地址映射更新动态表中的指针类条目。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @param sh_table Section Header 表模型。
+ * @param dynamic_sec 动态节对象。
+ * @param io_changed [输入/输出] 是否发生修改。
+ * @return 返回更新的条目数量。
+ */
 size_t update_dynamic_pointers_by_mapping(const ReconstructionContext* ctx,
                                           const zElfSectionHeaderTable& sh_table,
                                           zDynamicSection* dynamic_sec,
@@ -820,6 +1032,15 @@ size_t update_dynamic_pointers_by_mapping(const ReconstructionContext* ctx,
     return updated;
 }
 
+/**
+ * @brief 将旧地址映射为重构后的新地址。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @param sh_table Section Header 表模型。
+ * @param old_addr 旧地址。
+ * @param out_new [输出] 新地址。
+ * @param out_sec_idx [输出] 命中的 section 索引（可为空）。
+ * @return 映射成功返回 true，否则返回 false。
+ */
 bool map_old_addr_to_new(const ReconstructionContext* ctx,
                          const zElfSectionHeaderTable& sh_table,
                          uint64_t old_addr,
@@ -853,6 +1074,13 @@ bool map_old_addr_to_new(const ReconstructionContext* ctx,
     }
     return false;
 }
+/**
+ * @brief 加载节字节内容。
+ * @param section 目标 Section 对象。
+ * @param file_image ELF 文件镜像字节。
+ * @param out 输出结果容器。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool load_section_payload(const zSectionTableElement& section,
                           const std::vector<uint8_t>& file_image,
                           std::vector<uint8_t>* out) {
@@ -873,10 +1101,22 @@ bool load_section_payload(const zSectionTableElement& section,
 }
 
 
+/**
+ * @brief 重建动态哈希表。
+ * @param sh_table Section Header 表模型。
+ * @param ph_table Program Header 表模型。
+ * @param file_image ELF 文件镜像字节。
+ * @param file_align 文件布局对齐粒度。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool rebuild_dynamic_hash_tables(zElfSectionHeaderTable& sh_table,
                                  zElfProgramHeaderTable& ph_table,
                                  const std::vector<uint8_t>& file_image,
                                  Elf64_Off file_align) {
+    // 算法意图：
+    // 1) 基于 dynsym/dynstr 重新计算 SysV/GNU hash，确保符号解析一致。
+    // 2) 优先“原地重建”，若新 hash 无法容纳则迁移到只读段末尾并更新元数据。
+    // 3) 尽量复用旧节参数（bucket/chain/bloom 等），减少不必要的二进制差异。
     // Step 1: 定位 dynsym/dynstr，确保符号与字符串表可用（用于 hash 计算）。
     const int dynsym_idx = sh_table.findByName(".dynsym");
     if (dynsym_idx < 0) {
@@ -1102,7 +1342,7 @@ bool rebuild_dynamic_hash_tables(zElfSectionHeaderTable& sh_table,
     Elf64_Off ro_cursor = 0;
     if (has_sysv) {
         if (hash_payload.size() <= hash_sec->size) {
-            hash_sec->payload = hash_payload;
+            hash_sec->setBlockPayload(hash_payload);
             hash_sec->syncHeader();
             LOGD("SysV .hash 原地重建完成：size=0x%llx",
                  (unsigned long long)hash_sec->size);
@@ -1125,7 +1365,7 @@ bool rebuild_dynamic_hash_tables(zElfSectionHeaderTable& sh_table,
 
     if (has_gnu) {
         if (gnu_payload.size() <= gnu_sec->size) {
-            gnu_sec->payload = gnu_payload;
+            gnu_sec->setBlockPayload(gnu_payload);
             gnu_sec->syncHeader();
             LOGD("GNU .gnu.hash 原地重建完成：size=0x%llx",
                  (unsigned long long)gnu_sec->size);
@@ -1151,6 +1391,12 @@ bool rebuild_dynamic_hash_tables(zElfSectionHeaderTable& sh_table,
 }
 
 } // namespace
+/**
+ * @brief 重建动态表之后布局。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @param sh_table Section Header 表模型。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool rebuild_dynamic_table_after_layout(const ReconstructionContext* ctx,
                                         zElfSectionHeaderTable& sh_table) {
     // Step 1: 定位 .dynamic 节，缺失则无需更新。
@@ -1160,8 +1406,11 @@ bool rebuild_dynamic_table_after_layout(const ReconstructionContext* ctx,
     }
     if (dynamic_sec->entries.empty() && dynamic_sec->size > 0) {
         // Step 1.1: 尝试用 payload 重新解析动态表。
-        if (!dynamic_sec->payload.empty()) {
-            dynamic_sec->parseFromBytes(dynamic_sec->payload.data(), dynamic_sec->payload.size());
+        if (dynamic_sec->data_block && dynamic_sec->data_block->has_payload) {
+            const auto& bytes = dynamic_sec->data_block->payload;
+            if (!bytes.empty()) {
+                dynamic_sec->parseFromBytes(bytes.data(), bytes.size());
+            }
         }
     }
     if (dynamic_sec->entries.empty() && dynamic_sec->size > 0) {
@@ -1357,6 +1606,11 @@ bool rebuild_dynamic_table_after_layout(const ReconstructionContext* ctx,
     }
     return true;
 }
+/**
+ * @brief 重构 Step 3：布局数据块并重建动态相关元信息。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElf::reconstructionStep3LayoutData(ReconstructionContext* ctx) {
     // Step 1: 校验上下文指针。
     if (!ctx) {

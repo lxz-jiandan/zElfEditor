@@ -1,0 +1,38 @@
+
+Elf file type is DYN (Shared object file)
+Entry point 0x0
+There are 9 program headers, starting at offset 64
+
+Program Headers:
+  Type           Offset             VirtAddr           PhysAddr
+                 FileSiz            MemSiz              Flags  Align
+  PHDR           0x0000000000000040 0x0000000000000040 0x0000000000000040
+                 0x00000000000001f8 0x00000000000001f8  R      8
+  LOAD           0x0000000000000000 0x0000000000000000 0x0000000000000000
+                 0x0000000000042d10 0x0000000000042d10  R E    1000
+  LOAD           0x0000000000042d10 0x0000000000043d10 0x0000000000043d10
+                 0x00000000000037b0 0x00000000000037b0  RW     1000
+  LOAD           0x00000000000464c0 0x00000000000484c0 0x00000000000484c0
+                 0x0000000000000058 0x0000000000000b20  RW     1000
+  DYNAMIC        0x0000000000045e08 0x0000000000046e08 0x0000000000046e08
+                 0x00000000000001d0 0x00000000000001d0  RW     8
+  GNU_RELRO      0x0000000000042d10 0x0000000000043d10 0x0000000000043d10
+                 0x00000000000037b0 0x00000000000037b0  R      1
+  GNU_EH_FRAME   0x0000000000016b2c 0x0000000000016b2c 0x0000000000016b2c
+                 0x000000000000153c 0x000000000000153c  R      4
+  GNU_STACK      0x0000000000000000 0x0000000000000000 0x0000000000000000
+                 0x0000000000000000 0x0000000000000000  RW     0
+  NOTE           0x0000000000000238 0x0000000000000238 0x0000000000000238
+                 0x00000000000000bc 0x00000000000000bc  R      4
+
+ Section to Segment mapping:
+  Segment Sections...
+   00     
+   01     .note.android.ident .note.gnu.build-id .dynsym .gnu.version .gnu.version_r .gnu.hash .dynstr .rela.dyn .rela.plt .gcc_except_table .rodata .eh_frame_hdr .eh_frame .text .plt 
+   02     .data.rel.ro .fini_array .init_array .dynamic .got .got.plt 
+   03     .data .bss 
+   04     .dynamic 
+   05     .data.rel.ro .fini_array .init_array .dynamic .got .got.plt 
+   06     .eh_frame_hdr 
+   07     
+   08     .note.android.ident .note.gnu.build-id 

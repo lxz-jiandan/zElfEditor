@@ -13,6 +13,13 @@ bool apply_basic_relocations_after_layout(const zElf& elf,
 
 namespace {
 
+/**
+ * @brief 生成 section 与 data block 的 size 快照。
+ * @param sh_table Section Header 表模型。
+ * @param out_sizes [输出] 每个 section 的 size。
+ * @param out_block_sizes [输出] 每个 data block 的 size。
+ * @return 无返回值。
+ */
 void snapshot_section_sizes(const zElfSectionHeaderTable& sh_table,
                             std::vector<Elf64_Xword>* out_sizes,
                             std::vector<Elf64_Xword>* out_block_sizes) {
@@ -35,6 +42,14 @@ void snapshot_section_sizes(const zElfSectionHeaderTable& sh_table,
     }
 }
 
+/**
+ * @brief 生成 section 与 data block 的布局快照。
+ * @param sh_table Section Header 表模型。
+ * @param out_offsets [输出] 每个 section 的文件偏移。
+ * @param out_addrs [输出] 每个 section 的虚拟地址。
+ * @param out_block_offsets [输出] 每个 data block 的文件偏移。
+ * @return 无返回值。
+ */
 void snapshot_section_layout(const zElfSectionHeaderTable& sh_table,
                              std::vector<Elf64_Off>* out_offsets,
                              std::vector<Elf64_Addr>* out_addrs,
@@ -63,6 +78,15 @@ void snapshot_section_layout(const zElfSectionHeaderTable& sh_table,
     }
 }
 
+/**
+ * @brief 比较两组 section/block size 快照是否发生变化。
+ * @param a 旧的 section size 列表。
+ * @param b 新的 section size 列表。
+ * @param ba 旧的 block size 列表。
+ * @param bb 新的 block size 列表。
+ * @param out_idx [输出] 首个变化的索引（找不到则为 max）。
+ * @return 发生变化返回 true，否则返回 false。
+ */
 bool section_sizes_changed(const std::vector<Elf64_Xword>& a,
                            const std::vector<Elf64_Xword>& b,
                            const std::vector<Elf64_Xword>& ba,
@@ -87,6 +111,17 @@ bool section_sizes_changed(const std::vector<Elf64_Xword>& a,
     return false;
 }
 
+/**
+ * @brief 比较两组 section/block 布局快照是否发生变化。
+ * @param a_off 旧的 section 文件偏移列表。
+ * @param b_off 新的 section 文件偏移列表。
+ * @param a_addr 旧的 section 虚拟地址列表。
+ * @param b_addr 新的 section 虚拟地址列表。
+ * @param ba 旧的 block 文件偏移列表。
+ * @param bb 新的 block 文件偏移列表。
+ * @param out_idx [输出] 首个变化的索引（找不到则为 max）。
+ * @return 发生变化返回 true，否则返回 false。
+ */
 bool section_layout_changed(const std::vector<Elf64_Off>& a_off,
                             const std::vector<Elf64_Off>& b_off,
                             const std::vector<Elf64_Addr>& a_addr,
@@ -119,7 +154,16 @@ bool section_layout_changed(const std::vector<Elf64_Off>& a_off,
 
 } // namespace
 
+/**
+ * @brief ELF 重构主流程：驱动校验、布局、迭代收敛与写回。
+ * 无入参。
+ * @return 重构成功返回 true，失败返回 false。
+ */
 bool zElf::reconstructionImpl() {
+    // 算法意图：
+    // 1) 以“校验/布局/写回”的固定流程重建 ELF，避免脏标记分支导致的不可控差异。
+    // 2) 针对地址依赖内容（hash/动态表/重定位等）做有限次迭代，直到尺寸与布局稳定。
+    // 3) 若布局收敛，则统一做地址修复并输出新镜像；否则明确失败并给出诊断信息。
 
     if (file_image_.empty()) {
         LOGE("Reconstruction failed: empty file image");

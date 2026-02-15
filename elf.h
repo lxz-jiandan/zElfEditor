@@ -136,6 +136,8 @@ typedef __s64 Elf64_Sxword;
 #define DT_DEBUG 21
 #define DT_TEXTREL 22
 #define DT_JMPREL 23
+#define DT_BIND_NOW 24
+#define DT_FLAGS 30
 #define DT_ENCODING 32
 #define OLD_DT_LOOS 0x60000000
 #define DT_LOOS 0x6000000d
@@ -292,6 +294,9 @@ typedef struct elf64_phdr {
 #define SHT_REL 9
 #define SHT_SHLIB 10
 #define SHT_DYNSYM 11
+#define SHT_INIT_ARRAY 14
+#define SHT_FINI_ARRAY 15
+#define SHT_PREINIT_ARRAY 16
 #define SHT_NUM 12
 #define SHT_LOPROC 0x70000000
 #define SHT_HIPROC 0x7fffffff
@@ -300,6 +305,7 @@ typedef struct elf64_phdr {
 #define SHF_WRITE 0x1
 #define SHF_ALLOC 0x2
 #define SHF_EXECINSTR 0x4
+#define SHF_TLS 0x400
 #define SHF_RELA_LIVEPATCH 0x00100000
 #define SHF_RO_AFTER_INIT 0x00200000
 #define SHF_MASKPROC 0xf0000000
@@ -432,3 +438,5 @@ typedef struct elf64_note {
   Elf64_Word n_type;
 } Elf64_Nhdr;
 #endif
+#define DF_BIND_NOW 0x00000008
+#define DF_1_NOW 0x00000001

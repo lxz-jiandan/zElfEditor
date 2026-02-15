@@ -19,8 +19,8 @@ struct zDataBlock {
     Elf64_Xword size = 0;           ///< 数据大小。
     Elf64_Xword addralign = 1;      ///< 对齐要求（取绑定节的最大值）。
     bool fixed = false;             ///< 是否为规则固定区间（不可移动）。
-    bool has_payload = false;       ///< 是否持有 payload（可选）。
-    std::vector<uint8_t> payload;   ///< 可选数据内容。
+    bool has_payload = false;       ///< 是否持有原始字节（data block 作为权威字节源）。
+    std::vector<uint8_t> payload;   ///< 原始字节内容。
     std::vector<size_t> bound_sections; ///< 绑定的 section 索引列表。
     std::vector<size_t> bound_phdrs;    ///< 绑定的 program header 索引列表。
 
@@ -34,24 +34,11 @@ struct zDataBlock {
 /**
  * @brief Section 条目的通用模型基类。
  *
- * 该类保存 `Elf64_Shdr` 的核心字段与 payload 数据，
- * 并作为字符串表/符号表/重定位表等派生类的统一父类。
- *
- * 数据源约定：
- * - 未绑定 data_block 时，payload 为唯一数据源。
- * - 绑定 data_block 后，data_block 为权威数据源；payload 仅作本地读写缓存。
- *   所有写回操作（syncHeader / toByteArray）以 data_block 为准。
- *   bindDataBlock() 会自动将已有 payload 转移至 block。
+ * 该类保存 `Elf64_Shdr` 的核心字段与解析后的结构化数据，
+ * 原始字节由 data_block 统一承载（payload 为唯一字节来源）。
  */
 class zSectionTableElement {
 public:
-    enum class PayloadState {
-        Unknown = 0,
-        FromFile,
-        Dirty,
-        Detached,
-    };
-
     Elf64_Word name = 0;            ///< 节名在 `.shstrtab` 中的偏移。
     Elf64_Word type = SHT_NULL;     ///< 节类型（`SHT_*`）。
     Elf64_Xword flags = 0;          ///< 节标志（`SHF_*`）。
@@ -63,16 +50,14 @@ public:
     Elf64_Xword addralign = 1;      ///< 对齐约束 `sh_addralign`。
     Elf64_Xword entsize = 0;        ///< 表项大小 `sh_entsize`（若为表类型节）。
     std::string resolved_name;      ///< 解析后的节名字符串。
-    std::vector<uint8_t> payload;   ///< 节数据缓存（绑定 data_block 后仅作缓存，权威源为 block）。
     std::shared_ptr<zDataBlock> data_block; ///< 绑定的数据块（alias 共享，绑定后为权威数据源）。
-    PayloadState payload_state = PayloadState::Unknown;
 
     virtual ~zSectionTableElement() = default;
 
-    /** @brief 从字节流解析 payload（基类为直接拷贝）。 */
+    /** @brief 从字节流解析（基类为写入 data_block payload）。 */
     virtual void parseFromBytes(const uint8_t* data, size_t data_size);
 
-    /** @brief 序列化为字节流（基类直接返回 payload）。 */
+    /** @brief 序列化为字节流（基类直接返回 data_block payload）。 */
     virtual std::vector<uint8_t> toByteArray() const;
 
     /** @brief 根据 payload/节类型同步 header 相关字段。 */
@@ -119,25 +104,18 @@ public:
 
     /** @brief 从 section 的 offset/size 同步到 data block。 */
     void syncBlockFromSection();
+    /** @brief 判断 data block 是否持有 payload。 */
+    bool hasBlockPayload() const;
 
-    /** @brief 标记 payload 已被修改。 */
-    void markPayloadDirty();
+    /** @brief 从 data block 或文件镜像读取原始字节。 */
+    bool readBytes(const std::vector<uint8_t>& file_image,
+                   std::vector<uint8_t>* out) const;
 
-    /** @brief 标记 payload 来自文件镜像。 */
-    void markPayloadFromFile();
+    /** @brief 确保 data block payload 已加载（必要时从文件镜像回填）。 */
+    bool ensureBlockPayloadFromFile(const std::vector<uint8_t>& file_image, const char* tag);
 
-    /** @brief 标记 payload 脱离文件镜像。 */
-    void markPayloadDetached();
-
-    /** @brief 确保 payload 已从文件镜像加载（必要时回填）。 */
-    bool ensurePayloadFromFile(const std::vector<uint8_t>& file_image, const char* tag);
-
-    /** @brief 比较 payload 与文件镜像内容是否一致。 */
-    bool payloadMatchesFile(const std::vector<uint8_t>& file_image, bool* out_known) const;
-
-private:
-    bool readBytesFromFile(const std::vector<uint8_t>& file_image,
-                           std::vector<uint8_t>* out) const;
+    /** @brief 设置 data block payload（写入后视为权威字节）。 */
+    void setBlockPayload(const std::vector<uint8_t>& bytes);
 };
 
 // ============================================================================

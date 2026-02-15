@@ -8,6 +8,17 @@
 #define MAX_SEGMENT_LEN 3000
 
 // 统一日志输出实现：进行级别过滤、格式化并打印到标准输出。
+/**
+ * @brief 统一日志输出实现。
+ * @param level 日志级别。
+ * @param tag 日志标签（当前实现未使用）。
+ * @param file_name 源文件名。
+ * @param function_name 函数名。
+ * @param line_num 行号。
+ * @param format printf 风格格式串。
+ * @param ... 可变参数列表。
+ * @return 无返回值。
+ */
 void zLogPrint(int level, const char* tag, const char* file_name, const char* function_name, int line_num, const char* format, ...) {
     // Step 1: 过滤日志等级，低于阈值直接返回。
     if(level < CURRENT_LOG_LEVEL) return;

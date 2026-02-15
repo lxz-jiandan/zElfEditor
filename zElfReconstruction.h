@@ -70,6 +70,12 @@ struct ReconstructionContext {
     std::string error_message;  ///< 失败时的错误描述（供调用方诊断）。
 };
 
+/**
+ * @brief 设置重构流程中的错误描述（只写入一次）。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @param msg 错误描述字符串。
+ * @return 无返回值。
+ */
 inline void set_reconstruction_error(ReconstructionContext* ctx, const std::string& msg) {
     if (!ctx) {
         return;
@@ -93,6 +99,11 @@ struct BlockKey {
  * @brief BlockKey 哈希
  */
 struct BlockKeyHash {
+/**
+ * @brief 计算 BlockKey 的哈希值。
+ * @param key 待哈希的键。
+ * @return 返回哈希值。
+ */
     size_t operator()(const BlockKey& key) const {
         // Step 1: 简单混合 offset/size 的 hash。
         const uint64_t a = (uint64_t)key.offset;
@@ -105,6 +116,12 @@ struct BlockKeyHash {
  * @brief BlockKey 相等比较
  */
 struct BlockKeyEq {
+/**
+ * @brief 判断两个 BlockKey 是否相等。
+ * @param a 第一个键。
+ * @param b 第二个键。
+ * @return 相等返回 true，否则返回 false。
+ */
     bool operator()(const BlockKey& a, const BlockKey& b) const {
         // Step 1: offset/size 全量比较。
         return a.offset == b.offset && a.size == b.size;

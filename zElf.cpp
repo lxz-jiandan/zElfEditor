@@ -14,6 +14,13 @@
 
 namespace {
 
+/**
+ * @brief 将内存镜像写入到指定文件。
+ * @param output_path 输出文件路径。
+ * @param image 要写出的文件镜像字节。
+ * @param error 可选的错误信息输出。
+ * @return 写入成功返回 true，失败返回 false。
+ */
 bool write_image_to_file(const char* output_path,
                          const std::vector<uint8_t>& image,
                          std::string* error) {
@@ -43,6 +50,12 @@ bool write_image_to_file(const char* output_path,
     return true;
 }
 
+/**
+ * @brief 计算两个无符号 64 位整数的最大公约数。
+ * @param a 第一个数。
+ * @param b 第二个数。
+ * @return 返回 a 与 b 的最大公约数。
+ */
 uint64_t gcd_u64(uint64_t a, uint64_t b) {
     while (b != 0) {
         const uint64_t t = a % b;
@@ -52,6 +65,11 @@ uint64_t gcd_u64(uint64_t a, uint64_t b) {
     return a;
 }
 
+/**
+ * @brief 获取数值的最大 2 的幂因子（低位 1 的值）。
+ * @param value 待分析的数值。
+ * @return value 为 0 时返回 0，否则返回最大的 2 次幂因子。
+ */
 uint64_t max_power_of_two_divisor(uint64_t value) {
     if (value == 0) {
         return 0;
@@ -59,6 +77,12 @@ uint64_t max_power_of_two_divisor(uint64_t value) {
     return value & (~value + 1);
 }
 
+/**
+ * @brief 根据 section 文件偏移推导 file_align（2 的幂）。
+ * @param order 参与统计的 section 索引顺序（按文件顺序）。
+ * @param elements Section 表元素列表。
+ * @return 推导出的文件对齐粒度；无法推导时返回 0。
+ */
 Elf64_Off derive_file_align_from_offsets(const std::vector<size_t>& order,
                                          const std::vector<std::unique_ptr<zSectionTableElement>>& elements) {
     // Step 1: 统计所有文件节的 offset gcd。
@@ -77,6 +101,12 @@ Elf64_Off derive_file_align_from_offsets(const std::vector<size_t>& order,
     return (Elf64_Off)max_power_of_two_divisor(align_gcd);
 }
 
+/**
+ * @brief 根据 section 元数据推断其所属 PT_LOAD 段索引。
+ * @param sec 目标 section。
+ * @param phs Program Header 列表。
+ * @return 找到返回段索引，未找到返回 -1。
+ */
 int find_section_load_index_by_metadata(const zSectionTableElement& sec,
                                         const std::vector<zProgramTableElement>& phs) {
     // Step 1: 仅对 ALLOC 节进行映射推断。
@@ -114,19 +144,13 @@ int find_section_load_index_by_metadata(const zSectionTableElement& sec,
 
 } // namespace
 
-/**
- * @file zElf.cpp
- * @brief zElf 主类的高层调度实现。
- *
- * 本文件侧重"对外 API"与"模块编排"：
- * - save / validate / print_layout 等常用入口；
- * - relocate_and_expand_pht 的高层流程；
- * - 注入入口与模型访问器。
- *
- * 具体重构、加载、注入细节分别在对应实现文件中完成。
- */
 
 // 对外重构入口：始终委托到核心实现。
+/**
+ * @brief 执行 ELF 重构流程并更新内存镜像。
+ * 无入参。
+ * @return 重构成功返回 true，失败返回 false。
+ */
 bool zElf::Reconstruction() {
     clearLastError();
     // Step 1: 输出当前镜像状态，用于定位重构起点。
@@ -146,6 +170,11 @@ bool zElf::Reconstruction() {
 }
 
 // 保存 ELF：写出 file_image_。
+/**
+ * @brief 重构当前 ELF 并写出到文件。
+ * @param output_path 输出文件路径。
+ * @return 保存成功返回 true，失败返回 false。
+ */
 bool zElf::save(const char* output_path) {
     if (!output_path) {
         setLastError("output path is null");
@@ -168,33 +197,68 @@ bool zElf::save(const char* output_path) {
     return true;
 }
 
+/**
+ * @brief 判断当前是否加载了有效的 ELF64 AArch64。
+ * 无入参。
+ * @return 已加载且头部合法返回 true，否则返回 false。
+ */
 bool zElf::isLoaded() const {
     // Step 1: 同时校验文件镜像与 ELF Header 解析状态。
     return !file_image_.empty() && header_model_.isElf64AArch64();
 }
 
+/**
+ * @brief 获取最近一次错误信息。
+ * 无入参。
+ * @return 返回错误信息字符串的只读引用。
+ */
 const std::string& zElf::lastError() const {
     return last_error_;
 }
 
+/**
+ * @brief 清空错误信息。
+ * 无入参。
+ * @return 无返回值。
+ */
 void zElf::clearLastError() {
     last_error_.clear();
 }
 
+/**
+ * @brief 设置错误信息。
+ * @param msg 错误描述字符串。
+ * @return 无返回值。
+ */
 void zElf::setLastError(const std::string& msg) {
     last_error_ = msg;
 }
 
+/**
+ * @brief 获取当前文件镜像的字节大小。
+ * 无入参。
+ * @return 返回 file_image_ 的长度（字节）。
+ */
 size_t zElf::fileImageSize() const {
     // Step 1: 返回当前文件镜像字节大小。
     return file_image_.size();
 }
 
+/**
+ * @brief 获取当前文件镜像的只读指针。
+ * 无入参。
+ * @return 镜像非空时返回数据指针，否则返回 nullptr。
+ */
 const uint8_t* zElf::fileImageData() const {
     // Step 1: 空镜像返回 nullptr，否则返回数据指针。
     return file_image_.empty() ? nullptr : file_image_.data();
 }
 
+/**
+ * @brief 从当前模型提取布局规则（用于重构时复现布局）。
+ * 无入参。
+ * @return 无返回值。
+ */
 void zElf::buildLayoutRulesFromCurrent() {
     // Step 1: 初始化规则结构。
     layout_rules_.valid = false;
@@ -284,6 +348,11 @@ struct LayoutBlock {
     std::vector<LayoutBlock> children;
 };
 
+/**
+ * @brief 将 PF_R/PF_W/PF_X 转为可读的 "(RWX)" 字符串。
+ * @param flags 段权限标志位。
+ * @return 返回权限字符串。
+ */
 static std::string format_ph_flags(uint32_t flags) {
     // Step 1: 将 PF_R/W/X 标志转换为可读字符串。
     const char r = (flags & PF_R) ? 'R' : '_';
@@ -292,6 +361,11 @@ static std::string format_ph_flags(uint32_t flags) {
     return std::string("(") + r + w + x + ")";
 }
 
+/**
+ * @brief 返回 Program Header 类型的可读描述。
+ * @param type 段类型枚举值。
+ * @return 返回描述字符串常量。
+ */
 static const char* program_type_desc(uint32_t type) {
     // Step 1: 根据段类型选择描述字符串，用于布局打印。
     switch (type) {
@@ -316,11 +390,22 @@ static const char* program_type_desc(uint32_t type) {
     }
 }
 
+/**
+ * @brief 比较两个布局块的起始偏移（用于排序）。
+ * @param a 第一个布局块。
+ * @param b 第二个布局块。
+ * @return a.start < b.start 返回 true，否则返回 false。
+ */
 static bool layout_block_start_less(const LayoutBlock& a, const LayoutBlock& b) {
     // Step 1: 按文件偏移起点排序，用于 print_layout 的可视化输出。
     return a.start < b.start;
 }
 
+/**
+ * @brief 打印单个布局块的区间与标签。
+ * @param block 待打印的布局块。
+ * @return 无返回值。
+ */
 static void print_block_line(const LayoutBlock& block) {
     // Step 1: 空块直接跳过，避免输出噪音。
     if (block.size == 0) {
@@ -339,6 +424,11 @@ static void print_block_line(const LayoutBlock& block) {
 } // namespace
 
 // 打印当前模型视图下的 ELF 布局信息（按文件偏移降序）。
+/**
+ * @brief 打印当前 ELF 的文件布局视图。
+ * 无入参。
+ * @return 无返回值。
+ */
 void zElf::print_layout() {
     if (!isLoaded()) {
         std::printf("ELF file not loaded\n");
@@ -514,6 +604,12 @@ void zElf::print_layout() {
 }
 
 // 迁移并扩容 Program Header Table（常用于给新增段预留 phdr 条目）。
+/**
+ * @brief 迁移并扩容 Program Header Table，必要时写出新文件。
+ * @param extra_entries 需要预留的额外 phdr 条目数量。
+ * @param output_path 可选输出路径，传 nullptr 表示只更新内存镜像。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElf::relocate_and_expand_pht(int extra_entries, const char* output_path) {
     clearLastError();
     if (extra_entries <= 0) {
@@ -575,41 +671,76 @@ bool zElf::relocate_and_expand_pht(int extra_entries, const char* output_path) {
 
 
 // Header 模型可写访问。
+/**
+ * @brief 获取 Header 模型的可写引用。
+ * 无入参。
+ * @return 返回 Header 模型引用。
+ */
 zElfHeader& zElf::headerModel() {
     // Step 1: 返回 Header 模型可写引用。
     return header_model_;
 }
 
 // Program Header 模型可写访问。
+/**
+ * @brief 获取 Program Header 模型的可写引用。
+ * 无入参。
+ * @return 返回 Program Header 模型引用。
+ */
 zElfProgramHeaderTable& zElf::programHeaderModel() {
     // Step 1: 返回 Program Header 模型可写引用。
     return ph_table_model_;
 }
 
 // Section Header 模型可写访问。
+/**
+ * @brief 获取 Section Header 模型的可写引用。
+ * 无入参。
+ * @return 返回 Section Header 模型引用。
+ */
 zElfSectionHeaderTable& zElf::sectionHeaderModel() {
     // Step 1: 返回 Section Header 模型可写引用。
     return sh_table_model_;
 }
 
 // Header 模型只读访问。
+/**
+ * @brief 获取 Header 模型的只读引用。
+ * 无入参。
+ * @return 返回 Header 模型只读引用。
+ */
 const zElfHeader& zElf::headerModel() const {
     // Step 1: 返回 Header 模型只读引用。
     return header_model_;
 }
 
 // Program Header 模型只读访问。
+/**
+ * @brief 获取 Program Header 模型的只读引用。
+ * 无入参。
+ * @return 返回 Program Header 模型只读引用。
+ */
 const zElfProgramHeaderTable& zElf::programHeaderModel() const {
     // Step 1: 返回 Program Header 模型只读引用。
     return ph_table_model_;
 }
 
 // Section Header 模型只读访问。
+/**
+ * @brief 获取 Section Header 模型的只读引用。
+ * 无入参。
+ * @return 返回 Section Header 模型只读引用。
+ */
 const zElfSectionHeaderTable& zElf::sectionHeaderModel() const {
     // Step 1: 返回 Section Header 模型只读引用。
     return sh_table_model_;
 }
 
+/**
+ * @brief 获取指定索引的 Program Header（可写）。
+ * @param idx Program Header 索引。
+ * @return 索引有效返回指针，否则返回 nullptr。
+ */
 zProgramTableElement* zElf::getProgramHeader(size_t idx) {
     // Step 1: 边界检查并返回可写指针。
     if (idx >= ph_table_model_.elements.size()) {
@@ -618,6 +749,11 @@ zProgramTableElement* zElf::getProgramHeader(size_t idx) {
     return &ph_table_model_.elements[idx];
 }
 
+/**
+ * @brief 获取指定索引的 Program Header（只读）。
+ * @param idx Program Header 索引。
+ * @return 索引有效返回指针，否则返回 nullptr。
+ */
 const zProgramTableElement* zElf::getProgramHeader(size_t idx) const {
     // Step 1: 边界检查并返回只读指针。
     if (idx >= ph_table_model_.elements.size()) {
@@ -626,18 +762,33 @@ const zProgramTableElement* zElf::getProgramHeader(size_t idx) const {
     return &ph_table_model_.elements[idx];
 }
 
+/**
+ * @brief 查找第一个指定类型的 Program Header（可写）。
+ * @param type 段类型枚举值。
+ * @return 找到返回指针，否则返回 nullptr。
+ */
 zProgramTableElement* zElf::findFirstProgramHeader(Elf64_Word type) {
     // Step 1: 查询首个匹配类型的 Program Header。
     const int idx = ph_table_model_.findFirstByType(type);
     return idx >= 0 ? &ph_table_model_.elements[(size_t)idx] : nullptr;
 }
 
+/**
+ * @brief 查找第一个指定类型的 Program Header（只读）。
+ * @param type 段类型枚举值。
+ * @return 找到返回指针，否则返回 nullptr。
+ */
 const zProgramTableElement* zElf::findFirstProgramHeader(Elf64_Word type) const {
     // Step 1: 查询首个匹配类型的 Program Header（只读）。
     const int idx = ph_table_model_.findFirstByType(type);
     return idx >= 0 ? &ph_table_model_.elements[(size_t)idx] : nullptr;
 }
 
+/**
+ * @brief 收集所有指定类型的 Program Header 指针（可写）。
+ * @param type 段类型枚举值。
+ * @return 返回匹配指针列表（可能为空）。
+ */
 std::vector<zProgramTableElement*> zElf::findAllProgramHeaders(Elf64_Word type) {
     // Step 1: 收集全部匹配类型的 Program Header 指针。
     std::vector<zProgramTableElement*> result;
@@ -649,6 +800,11 @@ std::vector<zProgramTableElement*> zElf::findAllProgramHeaders(Elf64_Word type) 
     return result;
 }
 
+/**
+ * @brief 收集所有指定类型的 Program Header 指针（只读）。
+ * @param type 段类型枚举值。
+ * @return 返回匹配指针列表（可能为空）。
+ */
 std::vector<const zProgramTableElement*> zElf::findAllProgramHeaders(Elf64_Word type) const {
     // Step 1: 收集全部匹配类型的 Program Header 只读指针。
     std::vector<const zProgramTableElement*> result;
@@ -660,28 +816,54 @@ std::vector<const zProgramTableElement*> zElf::findAllProgramHeaders(Elf64_Word 
     return result;
 }
 
+/**
+ * @brief 获取指定索引的 Section（可写）。
+ * @param idx Section 索引。
+ * @return 索引有效返回指针，否则返回 nullptr。
+ */
 zSectionTableElement* zElf::getSection(size_t idx) {
     // Step 1: 委托 SHT 模型获取可写 section。
     return sh_table_model_.get(idx);
 }
 
+/**
+ * @brief 获取指定索引的 Section（只读）。
+ * @param idx Section 索引。
+ * @return 索引有效返回指针，否则返回 nullptr。
+ */
 const zSectionTableElement* zElf::getSection(size_t idx) const {
     // Step 1: 委托 SHT 模型获取只读 section。
     return sh_table_model_.get(idx);
 }
 
+/**
+ * @brief 按名称查找 Section（可写）。
+ * @param section_name section 名称（解析后的字符串）。
+ * @return 找到返回指针，否则返回 nullptr。
+ */
 zSectionTableElement* zElf::findSectionByName(const std::string& section_name) {
     // Step 1: 按名称查找并返回可写指针。
     const int idx = sh_table_model_.findByName(section_name);
     return idx >= 0 ? sh_table_model_.get((size_t)idx) : nullptr;
 }
 
+/**
+ * @brief 按名称查找 Section（只读）。
+ * @param section_name section 名称（解析后的字符串）。
+ * @return 找到返回指针，否则返回 nullptr。
+ */
 const zSectionTableElement* zElf::findSectionByName(const std::string& section_name) const {
     // Step 1: 按名称查找并返回只读指针。
     const int idx = sh_table_model_.findByName(section_name);
     return idx >= 0 ? sh_table_model_.get((size_t)idx) : nullptr;
 }
 
+/**
+ * @brief 追加一个 Program Header 条目。
+ * @param ph 待追加的 Program Header 条目。
+ * @param out_index 可选输出：新条目的索引。
+ * @return 追加成功返回 true，否则返回 false。
+ */
 bool zElf::addProgramHeader(const zProgramTableElement& ph, size_t* out_index) {
     // Step 1: 追加到 Program Header 表。
     ph_table_model_.elements.push_back(ph);
@@ -692,6 +874,16 @@ bool zElf::addProgramHeader(const zProgramTableElement& ph, size_t* out_index) {
     return true;
 }
 
+/**
+ * @brief 添加一个简单的 Section（可选 payload）。
+ * @param name section 名称。
+ * @param type section 类型。
+ * @param flags section 标志位。
+ * @param addralign 对齐要求（0 表示使用 1）。
+ * @param payload section 内容字节（NOBITS 时忽略）。
+ * @param out_index 可选输出：新 section 索引。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElf::addSectionSimple(const std::string& name,
                             Elf64_Word type,
                             Elf64_Xword flags,
@@ -715,8 +907,6 @@ bool zElf::addSectionSimple(const std::string& name,
     section->type = type;
     section->flags = flags;
     section->addralign = addralign == 0 ? 1 : addralign;
-    section->payload = payload;
-    section->markPayloadDirty();
     section->resolved_name = name;
     uint32_t name_offset = 0;
     if (!shstrtab->addString(name, &name_offset)) {
@@ -727,6 +917,15 @@ bool zElf::addSectionSimple(const std::string& name,
     // Step 3: 非 ALLOC 且有 payload 时，预先分配文件偏移（用于后续写回文件）。
     if ((flags & SHF_ALLOC) == 0 && type != SHT_NOBITS && !payload.empty()) {
         section->offset = align_up_off((Elf64_Off)currentMaxFileEnd(), (Elf64_Off)section->addralign);
+    }
+    if (type != SHT_NOBITS) {
+        auto block = std::make_shared<zDataBlock>();
+        block->payload = payload;
+        block->has_payload = true;
+        block->size = block->payload.size();
+        block->addralign = section->addralign;
+        section->bindDataBlock(block);
+        block->offset = section->offset;
     }
     section->syncHeader();
 
@@ -740,6 +939,12 @@ bool zElf::addSectionSimple(const std::string& name,
     return true;
 }
 
+/**
+ * @brief 按名称扩展指定 section 的 padding。
+ * @param section_name 目标 section 名称。
+ * @param pad_size 追加的字节数。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElf::addSectionPaddingByName(const std::string& section_name, size_t pad_size) {
     // Step 1: 根据名称查找 section 并转为索引调用。
     const int idx = sh_table_model_.findByName(section_name);
@@ -749,6 +954,12 @@ bool zElf::addSectionPaddingByName(const std::string& section_name, size_t pad_s
     return addSectionPaddingByIndex((size_t)idx, pad_size);
 }
 
+/**
+ * @brief 按索引扩展指定 section 的 padding。
+ * @param idx section 索引。
+ * @param pad_size 追加的字节数。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElf::addSectionPaddingByIndex(size_t idx, size_t pad_size) {
     // Step 1: 参数与对象校验。
     if (pad_size == 0) {
@@ -762,8 +973,16 @@ bool zElf::addSectionPaddingByIndex(size_t idx, size_t pad_size) {
     if (section->type == SHT_NOBITS) {
         section->size += (Elf64_Xword)pad_size;
     } else {
-        section->payload.resize(section->payload.size() + pad_size, 0);
-        section->markPayloadDirty();
+        const char* tag = section->resolved_name.empty() ? "<unnamed>" : section->resolved_name.c_str();
+        if (!section->ensureBlockPayloadFromFile(file_image_, tag)) {
+            return false;
+        }
+        if (!section->data_block) {
+            return false;
+        }
+        section->data_block->payload.resize(section->data_block->payload.size() + pad_size, 0);
+        section->data_block->has_payload = true;
+        section->data_block->size = section->data_block->payload.size();
     }
     section->syncHeader();
     LOGD("扩展 Section[%zu] padding=%zu 新size=0x%llx",
@@ -771,6 +990,12 @@ bool zElf::addSectionPaddingByIndex(size_t idx, size_t pad_size) {
     return true;
 }
 
+/**
+ * @brief 扩展指定段的 memsz（用于追加零填充）。
+ * @param idx Program Header 索引。
+ * @param extra_memsz 需要增加的内存大小。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElf::addZeroFillToSegment(size_t idx, Elf64_Xword extra_memsz) {
     // Step 1: 参数与索引校验。
     if (idx >= ph_table_model_.elements.size()) {
@@ -792,6 +1017,11 @@ bool zElf::addZeroFillToSegment(size_t idx, Elf64_Xword extra_memsz) {
     return true;
 }
 
+/**
+ * @brief 解析形如 "RWX" 的权限字符串为 PF_* 标志位。
+ * @param flags_text 权限字符串，至少 3 个字符。
+ * @return 解析得到的标志位；非法时返回 0。
+ */
 static Elf64_Word parse_pf_flags_text(const std::string& flags_text) {
     // Step 1: 基本长度校验，避免访问越界。
     if (flags_text.size() < 3) {
@@ -811,6 +1041,13 @@ static Elf64_Word parse_pf_flags_text(const std::string& flags_text) {
     return flags;
 }
 
+/**
+ * @brief 追加一个新的 Program Header 段并初始化偏移/地址。
+ * @param type 段类型枚举值。
+ * @param flags_text 权限字符串（如 "RWE"）。
+ * @param out_index 可选输出：新段索引。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElf::add_segment(Elf64_Word type,
                        const std::string& flags_text,
                        size_t* out_index) {
@@ -843,6 +1080,13 @@ bool zElf::add_segment(Elf64_Word type,
     return true;
 }
 
+/**
+ * @brief 在指定 PT_LOAD 段中添加一个默认 section。
+ * @param name section 名称。
+ * @param load_segment_idx 承载该 section 的 PT_LOAD 索引。
+ * @param out_index 可选输出：新 section 索引。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElf::add_section(const std::string& name,
                        size_t load_segment_idx,
                        size_t* out_index) {
@@ -892,11 +1136,15 @@ bool zElf::add_section(const std::string& name,
         section->offset = (Elf64_Off)(seg.offset + (section->addr - seg.vaddr));
     } else {
         section->type = SHT_PROGBITS;
-        section->payload.assign(payload_size, 0);
-        section->markPayloadDirty();
+        auto block = std::make_shared<zDataBlock>();
+        block->payload.assign(payload_size, 0);
+        block->has_payload = true;
+        block->size = block->payload.size();
+        block->addralign = section->addralign;
+        section->bindDataBlock(block);
         section->offset = sec_off;
         section->addr = (Elf64_Addr)(seg.vaddr + (sec_off - seg.offset));
-        const Elf64_Off new_end = sec_off + (Elf64_Off)section->payload.size();
+        const Elf64_Off new_end = sec_off + (Elf64_Off)payload_size;
         if (new_end > seg.offset + seg.filesz) {
             seg.filesz = (Elf64_Xword)(new_end - seg.offset);
         }
@@ -932,6 +1180,12 @@ bool zElf::add_section(const std::string& name,
     return true;
 }
 
+/**
+ * @brief 在最后一个 PT_LOAD 段中添加一个默认 section。
+ * @param name section 名称。
+ * @param out_index 可选输出：新 section 索引。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElf::add_section(const std::string& name, size_t* out_index) {
     // Step 1: 选取最后一个 PT_LOAD 作为默认承载段。
     const int idx = get_last_load_segment();
@@ -941,11 +1195,21 @@ bool zElf::add_section(const std::string& name, size_t* out_index) {
     return add_section(name, (size_t)idx, out_index);
 }
 
+/**
+ * @brief 获取首个 PT_LOAD 段索引。
+ * 无入参。
+ * @return 找到返回索引，否则返回 -1。
+ */
 int zElf::get_first_load_segment() const {
     // Step 1: 返回首个 PT_LOAD 索引（找不到返回 -1）。
     return ph_table_model_.findFirstByType(PT_LOAD);
 }
 
+/**
+ * @brief 获取最后一个 PT_LOAD 段索引。
+ * 无入参。
+ * @return 找到返回索引，否则返回 -1。
+ */
 int zElf::get_last_load_segment() const {
     // Step 1: 扫描所有 PT_LOAD，选择索引最大的一个。
     int last = -1;
@@ -958,11 +1222,21 @@ int zElf::get_last_load_segment() const {
     return last;
 }
 
+/**
+ * @brief 将当前镜像保存到指定路径（relocate 的别名）。
+ * @param output_path 输出文件路径。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElf::relocate(const std::string& output_path) {
     // Step 1: relocate 目前等价于保存当前镜像。
     return save(output_path.c_str());
 }
 
+/**
+ * @brief 回滚到源文件重新加载。
+ * 无入参。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElf::backup() {
     // Step 1: 若无源路径，无法回滚。
     if (source_path_.empty()) {
@@ -972,6 +1246,11 @@ bool zElf::backup() {
     return load_elf_file(source_path_.c_str());
 }
 
+/**
+ * @brief 析构函数，释放资源（依赖 RAII 容器）。
+ * 无入参。
+ * @return 无返回值。
+ */
 zElf::~zElf() {
     // Step 1: 当前无显式资源需要释放（依赖 RAII 容器自动清理）。
 }
@@ -980,6 +1259,11 @@ zElf::~zElf() {
 // validate — 轻量 ELF 完整性校验
 // ============================================================================
 
+/**
+ * @brief 执行轻量一致性校验（header/pht/sht/section）。
+ * @param error 可选错误信息输出。
+ * @return 校验通过返回 true，失败返回 false。
+ */
 bool zElf::validate(std::string* error) const {
     const auto fail = [&](const std::string& msg) -> bool {
         if (error) {

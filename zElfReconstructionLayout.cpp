@@ -47,6 +47,14 @@ bool map_old_addr_to_new(const ReconstructionContext* ctx,
                          size_t* out_sec_idx);
 
 // 检查 LOAD 段扩展是否与其他 LOAD 段冲突
+/**
+ * @brief 检查 PT_LOAD 扩展后的文件/内存区间是否与其它 PT_LOAD 冲突。
+ * @param all_loads 所有 Program Header 条目。
+ * @param expanding_idx 发生扩展的 PT_LOAD 索引。
+ * @param new_filesz 扩展后的 filesz。
+ * @param new_memsz 扩展后的 memsz。
+ * @return 无冲突返回 true，否则返回 false。
+ */
 bool check_load_expansion_safe(const std::vector<zProgramTableElement>& all_loads,
                                size_t expanding_idx,
                                uint64_t new_filesz,
@@ -80,6 +88,14 @@ bool check_load_expansion_safe(const std::vector<zProgramTableElement>& all_load
 }
 
 // 仅检查 memsz 增量区间是否与其他 PT_LOAD 冲突（允许旧区间已有重叠）。
+/**
+ * @brief 仅检查 memsz 增量区间是否与其它 PT_LOAD 冲突。
+ * @param all_loads 所有 Program Header 条目。
+ * @param expanding_idx 发生扩展的 PT_LOAD 索引。
+ * @param old_memsz 旧 memsz。
+ * @param new_memsz 新 memsz。
+ * @return 无冲突返回 true，否则返回 false。
+ */
 bool check_load_mem_expansion_safe(const std::vector<zProgramTableElement>& all_loads,
                                    size_t expanding_idx,
                                    uint64_t old_memsz,
@@ -108,6 +124,12 @@ bool check_load_mem_expansion_safe(const std::vector<zProgramTableElement>& all_
     return true;
 }
 
+/**
+ * @brief 更新 e_phnum 并返回 PHT 字节大小。
+ * @param header ELF 头模型（将更新 e_phnum）。
+ * @param ph_table Program Header 表模型。
+ * @return 返回 PHT 总字节数。
+ */
 uint64_t rebuild_pht_size(zElfHeader* header,
                           zElfProgramHeaderTable* ph_table) {
     // Step 1: 同步 e_phnum 与当前 Program Header 条目数量（用于写回 Header）。
@@ -122,6 +144,12 @@ uint64_t rebuild_pht_size(zElfHeader* header,
 // is_file_backed_section、build_identity_group_key、build_section_identity、
 // build_section_identity_cache 已迁移到 zElfUtils.h/cpp。
 
+/**
+ * @brief 判断布局规则身份与当前 section 身份是否基础匹配。
+ * @param rule 布局规则中的 section 身份。
+ * @param cur 当前 section 身份。
+ * @return 基础字段匹配返回 true，否则返回 false。
+ */
 bool base_identity_match(const zSectionIdentity& rule, const zSectionIdentity& cur) {
     // Step 1: 基础字段无效时直接失败。
     if (!rule.valid || !cur.valid) {
@@ -135,6 +163,12 @@ bool base_identity_match(const zSectionIdentity& rule, const zSectionIdentity& c
     return rule.type == cur.type && rule.flags == cur.flags;
 }
 
+/**
+ * @brief 根据文件区间重叠关系绑定数据块与 Program Header。
+ * @param block 数据块。
+ * @param phs Program Header 列表。
+ * @return 无返回值。
+ */
 void bind_block_to_phdrs(zDataBlock* block, const std::vector<zProgramTableElement>& phs) {
     // Step 1: 清理旧绑定。
     if (!block) {
@@ -155,6 +189,36 @@ void bind_block_to_phdrs(zDataBlock* block, const std::vector<zProgramTableEleme
     }
 }
 
+/**
+ * @brief 将 payload 从源数据块搬运到目标数据块（目标为空时）。
+ * @param from 源数据块。
+ * @param to 目标数据块。
+ * @return 无返回值。
+ */
+void carry_block_payload(const std::shared_ptr<zDataBlock>& from,
+                         const std::shared_ptr<zDataBlock>& to) {
+    if (!from || !to) {
+        return;
+    }
+    if (!from->has_payload || to->has_payload) {
+        return;
+    }
+    to->payload = from->payload;
+    if (to->size > 0 && to->payload.size() != to->size) {
+        to->payload.resize((size_t)to->size, 0);
+    }
+    to->has_payload = true;
+    to->size = to->payload.size();
+}
+
+/**
+ * @brief 按顺序为数据块重新分配文件偏移。
+ * @param blocks 数据块列表。
+ * @param start_off 起始文件偏移。
+ * @param file_align 文件布局对齐粒度。
+ * @param out_end [输出] 最终游标位置。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool rebuild_file_offsets_by_blocks(const std::vector<std::shared_ptr<zDataBlock>>& blocks,
                                     Elf64_Off start_off,
                                     Elf64_Off file_align,
@@ -200,6 +264,12 @@ bool rebuild_file_offsets_by_blocks(const std::vector<std::shared_ptr<zDataBlock
     return true;
 }
 
+/**
+ * @brief 计算 section 身份匹配得分（越大越接近）。
+ * @param rule 布局规则中的 section 身份。
+ * @param cur 当前 section 身份。
+ * @return 匹配返回非负得分，不匹配返回 -1。
+ */
 int score_identity_match(const zSectionIdentity& rule, const zSectionIdentity& cur) {
     // Step 1: 基础不匹配时返回 -1。
     if (!base_identity_match(rule, cur)) {
@@ -234,6 +304,14 @@ int score_identity_match(const zSectionIdentity& rule, const zSectionIdentity& c
     return score;
 }
 
+/**
+ * @brief 根据布局规则为 section 选择 PT_LOAD 索引。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @param cur_id 当前 section 身份。
+ * @param sec 目标 section。
+ * @param phs Program Header 列表。
+ * @return 找到返回段索引，未找到返回 -1。
+ */
 int select_load_index_by_rules(const ReconstructionContext* ctx,
                                const zSectionIdentity& cur_id,
                                const zSectionTableElement& sec,
@@ -291,6 +369,15 @@ int select_load_index_by_rules(const ReconstructionContext* ctx,
     return fallback_idx;
 }
 
+/**
+ * @brief 基于规则顺序构建 section 文件布局顺序。
+ * @param rule_order 规则中的 section 身份顺序。
+ * @param sh_table Section Header 表模型。
+ * @param current_ids 当前 section 身份缓存（可为空/不同步）。
+ * @param out_order [输出] 排序后的 section 索引列表。
+ * @param out_rule_match [输出] 规则索引到 section 索引的映射。
+ * @return 无返回值。
+ */
 void build_layout_order_from_rules(const std::vector<zSectionIdentity>& rule_order,
                                    const zElfSectionHeaderTable& sh_table,
                                    const std::vector<zSectionIdentity>& current_ids,
@@ -380,6 +467,14 @@ void build_layout_order_from_rules(const std::vector<zSectionIdentity>& rule_ord
     out_order->insert(out_order->end(), remaining.begin(), remaining.end());
 }
 
+/**
+ * @brief 为指定 section 选择合适的 PT_LOAD 索引。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @param sec_idx section 索引。
+ * @param sec 目标 section。
+ * @param phs Program Header 列表。
+ * @return 找到返回段索引，未找到返回 -1。
+ */
 int select_load_index_for_section(const ReconstructionContext* ctx,
                                   size_t sec_idx,
                                   const zSectionTableElement& sec,
@@ -443,6 +538,14 @@ int select_load_index_for_section(const ReconstructionContext* ctx,
     return -1;
 }
 
+/**
+ * @brief 映射ALLOC节到LOAD。
+ * @param section 目标 Section 对象。
+ * @param sec_idx Section 索引。
+ * @param phs Program Header 列表。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool map_alloc_section_to_load(zSectionTableElement& section,
                                size_t sec_idx,
                                std::vector<zProgramTableElement>& phs,
@@ -485,6 +588,14 @@ bool map_alloc_section_to_load(zSectionTableElement& section,
     return true;
 }
 
+/**
+ * @brief 映射nobits节到LOAD。
+ * @param section 目标 Section 对象。
+ * @param sec_idx Section 索引。
+ * @param phs Program Header 列表。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool map_nobits_section_to_load(zSectionTableElement& section,
                                 size_t sec_idx,
                                 std::vector<zProgramTableElement>& phs,
@@ -528,13 +639,27 @@ bool map_nobits_section_to_load(zSectionTableElement& section,
     if (ph.memsz < ph.filesz) {
         ph.memsz = ph.filesz;
     }
-    section.offset = (Elf64_Off)(ph.offset + (section.addr - ph.vaddr));
+    // LLD 行为：NOBITS 的文件偏移不参与文件大小推进，
+    // 仅保持“位于该 PT_LOAD 的文件末尾”。
+    // 若该段没有文件数据，则保持段起始偏移。
+    section.offset = (Elf64_Off)(ph.offset + ph.filesz);
     return true;
 }
 
+/**
+ * @brief 按元数据规则尝试布局 section（严格复现原始布局）。
+ * @param sh_table Section Header 表模型。
+ * @param phs Program Header 列表。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @return 布局成功返回 true，失败返回 false。
+ */
 bool try_layout_sections_by_metadata(zElfSectionHeaderTable& sh_table,
                                      std::vector<zProgramTableElement>& phs,
                                      ReconstructionContext* ctx) {
+    // 算法意图：
+    // 1) 严格复现原始布局规则（顺序/固定 offset/对齐），优先保证“无变更时字节级一致”。
+    // 2) 将 section 统一抽象为 data block，并通过 offset+size 进行 alias 合并，避免重复写入。
+    // 3) 若规则冲突或尺寸变化，则有策略地降级为可移动块，并在失败时回滚到旧布局。
     // Step 1: 校验规则与上下文。
     if (!ctx || !ctx->has_layout_rules) {
         return false;
@@ -553,12 +678,20 @@ bool try_layout_sections_by_metadata(zElfSectionHeaderTable& sh_table,
         return false;
     }
 
-    // Step 4: 清理旧 data block 绑定，准备重新绑定。
-    for (auto& sec_ptr : sh_table.elements) {
+    // Step 4: 记录旧 data block（用于复用 payload）并清理绑定关系。
+    std::vector<std::shared_ptr<zDataBlock>> old_blocks(sh_table.elements.size());
+    std::unordered_map<zDataBlock*, bool> cleared_blocks;
+    for (size_t idx = 0; idx < sh_table.elements.size(); ++idx) {
+        auto& sec_ptr = sh_table.elements[idx];
         if (!sec_ptr) {
             continue;
         }
-        sec_ptr->data_block.reset();
+        old_blocks[idx] = sec_ptr->data_block;
+        if (sec_ptr->data_block && !cleared_blocks[sec_ptr->data_block.get()]) {
+            cleared_blocks[sec_ptr->data_block.get()] = true;
+            sec_ptr->data_block->bound_sections.clear();
+            sec_ptr->data_block->bound_phdrs.clear();
+        }
     }
 
     // Step 5: 备份 section/segment 关键字段，用于回滚。
@@ -611,9 +744,21 @@ bool try_layout_sections_by_metadata(zElfSectionHeaderTable& sh_table,
     std::vector<bool> bound_sections(sh_table.elements.size(), false);
     std::vector<std::shared_ptr<zDataBlock>> ordered_blocks;
     std::vector<std::shared_ptr<zDataBlock>> all_blocks;
+    std::unordered_map<zDataBlock*, bool> all_block_seen;
+
+    auto push_block = [&](const std::shared_ptr<zDataBlock>& block) {
+        if (!block) {
+            return;
+        }
+        if (all_block_seen[block.get()]) {
+            return;
+        }
+        all_block_seen[block.get()] = true;
+        all_blocks.push_back(block);
+    };
 
     if (header_block && header_block->size > 0) {
-        all_blocks.push_back(header_block);
+        push_block(header_block);
     }
 
     // Step 7.1: 先按规则匹配绑定固定区间。
@@ -630,7 +775,8 @@ bool try_layout_sections_by_metadata(zElfSectionHeaderTable& sh_table,
             continue;
         }
         const auto& rule = ctx->layout_order[rule_idx];
-        std::shared_ptr<zDataBlock> block;
+        std::shared_ptr<zDataBlock> old_block = old_blocks[sec_idx];
+        std::shared_ptr<zDataBlock> block = old_block;
         // Step 7.1.1: 若固定偏移落入 header_block，则降级为可移动块。
         bool force_movable = false;
         if (header_block && header_block->size > 0 &&
@@ -662,12 +808,14 @@ bool try_layout_sections_by_metadata(zElfSectionHeaderTable& sh_table,
             const BlockKey key{rule.offset, rule.size};
             auto it = fixed_blocks.find(key);
             if (it == fixed_blocks.end()) {
-                block = std::make_shared<zDataBlock>();
+                if (!block) {
+                    block = std::make_shared<zDataBlock>();
+                }
                 block->fixed = true;
                 block->offset = rule.offset;
                 block->size = rule.size;
                 fixed_blocks.emplace(key, block);
-                all_blocks.push_back(block);
+                push_block(block);
             } else {
                 block = it->second;
             }
@@ -695,11 +843,20 @@ bool try_layout_sections_by_metadata(zElfSectionHeaderTable& sh_table,
                          (unsigned long long)force_movable_after_off);
                 }
             }
-            block = std::make_shared<zDataBlock>();
+            if (!block) {
+                block = std::make_shared<zDataBlock>();
+            }
             block->fixed = false;
             block->offset = sec->offset;
             block->size = sec->size;
-            all_blocks.push_back(block);
+            push_block(block);
+        }
+        if (old_block && block && old_block.get() != block.get()) {
+            carry_block_payload(old_block, block);
+        }
+        if (block && block->has_payload && block->payload.size() != block->size) {
+            block->payload.resize((size_t)block->size, 0);
+            block->has_payload = true;
         }
         block->addralign = std::max<Elf64_Xword>(block->addralign, sec->addralign);
         sec->bindDataBlock(block, sec_idx);
@@ -715,13 +872,20 @@ bool try_layout_sections_by_metadata(zElfSectionHeaderTable& sh_table,
         if (!is_file_backed_section(sec)) {
             continue;
         }
-        auto block = std::make_shared<zDataBlock>();
+        std::shared_ptr<zDataBlock> block = old_blocks[idx];
+        if (!block) {
+            block = std::make_shared<zDataBlock>();
+        }
         block->fixed = false;
         block->offset = sec->offset;
         block->size = sec->size;
+        if (block->has_payload && block->payload.size() != block->size) {
+            block->payload.resize((size_t)block->size, 0);
+            block->has_payload = true;
+        }
         block->addralign = std::max<Elf64_Xword>(block->addralign, sec->addralign);
         sec->bindDataBlock(block, idx);
-        all_blocks.push_back(block);
+        push_block(block);
     }
 
     // Step 7.3: 构建 block 顺序（规则顺序去重 + 追加剩余）。
@@ -879,9 +1043,20 @@ bool try_layout_sections_by_metadata(zElfSectionHeaderTable& sh_table,
 
 
 
+/**
+ * @brief 最小化布局兜底方案：尽量少动原始布局。
+ * @param sh_table Section Header 表模型。
+ * @param phs Program Header 列表。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @return 布局成功返回 true，失败返回 false。
+ */
 bool try_layout_sections_minimal(zElfSectionHeaderTable& sh_table,
                                  std::vector<zProgramTableElement>& phs,
                                  ReconstructionContext* ctx) {
+    // 算法意图：
+    // 1) 以“尽量少动原始布局”为目标的兜底方案，只做必要映射与基本一致性修正。
+    // 2) 仍保留 data block/alias 语义，确保后续写回以 block 为权威字节来源。
+    // 3) 对 ALLOC/NOBITS 按 offset 顺序映射到 PT_LOAD，避免大规模重排。
     // Step 1: 校验上下文。
     if (!ctx) {
         return false;
@@ -902,16 +1077,36 @@ bool try_layout_sections_minimal(zElfSectionHeaderTable& sh_table,
         return true;
     }
 
-    // Step 3: 清理旧 data block 绑定。
-    for (auto& sec_ptr : sh_table.elements) {
-        if (sec_ptr) {
-            sec_ptr->data_block.reset();
+    // Step 3: 记录旧 data block（用于复用 payload）并清理绑定关系。
+    std::vector<std::shared_ptr<zDataBlock>> old_blocks(sh_table.elements.size());
+    std::unordered_map<zDataBlock*, bool> cleared_blocks;
+    for (size_t idx = 0; idx < sh_table.elements.size(); ++idx) {
+        auto& sec_ptr = sh_table.elements[idx];
+        if (!sec_ptr) {
+            continue;
+        }
+        old_blocks[idx] = sec_ptr->data_block;
+        if (sec_ptr->data_block && !cleared_blocks[sec_ptr->data_block.get()]) {
+            cleared_blocks[sec_ptr->data_block.get()] = true;
+            sec_ptr->data_block->bound_sections.clear();
+            sec_ptr->data_block->bound_phdrs.clear();
         }
     }
 
     // Step 4: 构建固定 data block（按 offset+size 聚合，保留 alias）。
     std::unordered_map<BlockKey, std::shared_ptr<zDataBlock>, BlockKeyHash, BlockKeyEq> blocks;
     std::vector<std::shared_ptr<zDataBlock>> all_blocks;
+    std::unordered_map<zDataBlock*, bool> all_block_seen;
+    auto push_block = [&](const std::shared_ptr<zDataBlock>& block) {
+        if (!block) {
+            return;
+        }
+        if (all_block_seen[block.get()]) {
+            return;
+        }
+        all_block_seen[block.get()] = true;
+        all_blocks.push_back(block);
+    };
     for (size_t idx = 0; idx < sh_table.elements.size(); ++idx) {
         auto* sec = sh_table.get(idx);
         if (!is_file_backed_section(sec)) {
@@ -921,14 +1116,21 @@ bool try_layout_sections_minimal(zElfSectionHeaderTable& sh_table,
         std::shared_ptr<zDataBlock> block;
         auto it = blocks.find(key);
         if (it == blocks.end()) {
-            block = std::make_shared<zDataBlock>();
+            block = old_blocks[idx] ? old_blocks[idx] : std::make_shared<zDataBlock>();
             block->fixed = true;
             block->offset = sec->offset;
             block->size = sec->size;
             blocks.emplace(key, block);
-            all_blocks.push_back(block);
+            push_block(block);
         } else {
             block = it->second;
+            if (old_blocks[idx] && old_blocks[idx].get() != block.get()) {
+                carry_block_payload(old_blocks[idx], block);
+            }
+        }
+        if (block->has_payload && block->payload.size() != block->size) {
+            block->payload.resize((size_t)block->size, 0);
+            block->has_payload = true;
         }
         block->addralign = std::max<Elf64_Xword>(block->addralign, sec->addralign);
         sec->bindDataBlock(block, idx);
@@ -1001,6 +1203,14 @@ bool try_layout_sections_minimal(zElfSectionHeaderTable& sh_table,
     return true;
 }
 
+/**
+ * @brief 确保 PHT 位于某个 PT_LOAD 覆盖范围内。
+ * @param phs Program Header 列表。
+ * @param phoff PHT 文件偏移。
+ * @param pht_size_bytes PHT 总字节数。
+ * @param page_size 运行时页大小。
+ * @return 覆盖满足返回 true，否则返回 false。
+ */
 bool ensure_phdr_in_load(std::vector<zProgramTableElement>& phs,
                          Elf64_Off phoff,
                          uint64_t pht_size_bytes,
@@ -1115,6 +1325,15 @@ bool ensure_phdr_in_load(std::vector<zProgramTableElement>& phs,
 }
 
 
+/**
+ * @brief 映射old地址到new。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @param sh_table Section Header 表模型。
+ * @param old_addr 地址。
+ * @param out_new 输出new。
+ * @param out_sec_idx 输出sec_idx。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool map_old_addr_to_new(const ReconstructionContext* ctx,
                          const zElfSectionHeaderTable& sh_table,
                          uint64_t old_addr,
@@ -1149,6 +1368,13 @@ bool map_old_addr_to_new(const ReconstructionContext* ctx,
     return false;
 }
 
+/**
+ * @brief 判断ALLOC节地址是否变化。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @param sh_table Section Header 表模型。
+ * @param out_idx 输出索引。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool alloc_sections_addr_changed(const ReconstructionContext* ctx,
                                  const zElfSectionHeaderTable& sh_table,
                                  size_t* out_idx) {
@@ -1186,6 +1412,12 @@ bool alloc_sections_addr_changed(const ReconstructionContext* ctx,
     return false;
 }
 
+/**
+ * @brief 更新symbolvalues之后布局。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @param sh_table Section Header 表模型。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool update_symbol_values_after_layout(const ReconstructionContext* ctx,
                                        zElfSectionHeaderTable& sh_table) {
     // Step 1: 准备旧 addr/size 映射。
@@ -1243,6 +1475,13 @@ bool update_symbol_values_after_layout(const ReconstructionContext* ctx,
     return true;
 }
 
+/**
+ * @brief 判断重定位类型是否为支持的基础重定位。
+ * @param machine 目标机器架构（e_machine）。
+ * @param type 重定位类型。
+ * @param is_relative [输出] 是否为 RELATIVE 类型。
+ * @return 支持返回 true，否则返回 false。
+ */
 bool is_supported_basic_reloc(uint32_t machine, uint32_t type, bool* is_relative) {
     // Step 1: 初始化输出标记。
     if (is_relative) {
@@ -1273,6 +1512,14 @@ bool is_supported_basic_reloc(uint32_t machine, uint32_t type, bool* is_relative
 }
 
 } // namespace
+/**
+ * @brief 在布局完成后应用基础重定位修复。
+ * @param elf ELF 对象（用于读取动态信息）。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @param sh_table Section Header 表模型。
+ * @param header ELF 头模型（提供机器类型）。
+ * @return 修复成功返回 true，失败返回 false。
+ */
 bool apply_basic_relocations_after_layout(const zElf& elf,
                                           const ReconstructionContext* ctx,
                                           zElfSectionHeaderTable& sh_table,
@@ -1359,6 +1606,11 @@ bool apply_basic_relocations_after_layout(const zElf& elf,
     return true;
 }
 
+/**
+ * @brief 重构 Step 1：校验输入并准备布局所需上下文。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElf::reconstructionStep1ValidateAndPrepare(ReconstructionContext* ctx) {
     // Step 1: 校验上下文指针，避免空指针访问。
     if (!ctx) {
@@ -1506,6 +1758,11 @@ bool zElf::reconstructionStep1ValidateAndPrepare(ReconstructionContext* ctx) {
 
 
 
+/**
+ * @brief 重构 Step 4：布局 section 并回填段/动态表信息。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElf::reconstructionStep4LayoutSections(ReconstructionContext* ctx) {
     // Step 1: 校验上下文指针。
     if (!ctx) {
@@ -1601,7 +1858,16 @@ bool zElf::reconstructionStep4LayoutSections(ReconstructionContext* ctx) {
     return true;
 }
 
+/**
+ * @brief 重构 Step 5：组装新镜像并写回各表与数据块。
+ * @param ctx 重构上下文，用于跨步骤共享状态。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElf::reconstructionStep5Finalize(ReconstructionContext* ctx) {
+    // 算法意图：
+    // 1) 以 data block 为唯一字节权威，组装新镜像并保证写回范围完整且一致。
+    // 2) 先计算新文件大小与边界，再批量写回 blob/section/PHT/SHT，避免交叉覆盖。
+    // 3) 在写回前做严格的尺寸/范围校验，确保输出文件结构可被链接器正确解析。
     // Step 1: 校验上下文指针。
     if (!ctx) {
         LOGE("Reconstruction failed: null context at Step 5");
@@ -1695,7 +1961,7 @@ bool zElf::reconstructionStep5Finalize(ReconstructionContext* ctx) {
     std::vector<zDataBlock*> blocks_to_write;
     std::vector<const zSectionTableElement*> sections_no_block;
     for (const auto& section : sh_table_model_.elements) {
-        if (section->type == SHT_NOBITS) {
+        if (!is_file_backed_section(section.get())) {
             continue;
         }
         if (section->data_block) {
@@ -1715,28 +1981,22 @@ bool zElf::reconstructionStep5Finalize(ReconstructionContext* ctx) {
             continue;
         }
         std::vector<uint8_t> bytes;
-        if (block->has_payload) {
-            if (block->payload.size() != block->size) {
-                LOGE("Reconstruction failed: block payload size mismatch off=0x%llx payload=0x%llx size=0x%llx",
-                     (unsigned long long)block->offset,
-                     (unsigned long long)block->payload.size(),
-                     (unsigned long long)block->size);
-                set_reconstruction_error(ctx, "reconstruction failed: block payload size mismatch");
-                return false;
-            }
-            bytes = block->payload;
-        } else {
-            const uint64_t begin = block->offset;
-            const uint64_t end = begin + block->size;
-            if (end > file_image_.size()) {
-                LOGE("Reconstruction failed: block out of range off=0x%llx size=0x%llx",
-                     (unsigned long long)block->offset,
-                     (unsigned long long)block->size);
-                set_reconstruction_error(ctx, "reconstruction failed: block out of range");
-                return false;
-            }
-            bytes.assign(file_image_.begin() + (size_t)begin, file_image_.begin() + (size_t)end);
+        if (!block->has_payload) {
+            LOGE("Reconstruction failed: block has no payload off=0x%llx size=0x%llx",
+                 (unsigned long long)block->offset,
+                 (unsigned long long)block->size);
+            set_reconstruction_error(ctx, "reconstruction failed: block has no payload");
+            return false;
         }
+        if (block->payload.size() != block->size) {
+            LOGE("Reconstruction failed: block payload size mismatch off=0x%llx payload=0x%llx size=0x%llx",
+                 (unsigned long long)block->offset,
+                 (unsigned long long)block->payload.size(),
+                 (unsigned long long)block->size);
+            set_reconstruction_error(ctx, "reconstruction failed: block payload size mismatch");
+            return false;
+        }
+        bytes = block->payload;
         if (block->offset + bytes.size() > new_image.size()) {
             LOGE("Reconstruction failed: block out of range off=0x%llx size=0x%llx",
                  (unsigned long long)block->offset,
@@ -1750,25 +2010,13 @@ bool zElf::reconstructionStep5Finalize(ReconstructionContext* ctx) {
     }
 
     for (const auto* section : sections_no_block) {
-        if (!section || section->type == SHT_NOBITS) {
+        if (!is_file_backed_section(section)) {
             continue;
         }
-        std::vector<uint8_t> bytes;
-        if (!read_section_bytes(section, file_image_, &bytes)) {
-            LOGE("Reconstruction failed: section out of range name=%s",
-                 section->resolved_name.empty() ? "<unnamed>" : section->resolved_name.c_str());
-            set_reconstruction_error(ctx, "reconstruction failed: section out of range");
-            return false;
-        }
-        if (section->offset + bytes.size() > new_image.size()) {
-            LOGE("Reconstruction failed: section out of range name=%s",
-                 section->resolved_name.empty() ? "<unnamed>" : section->resolved_name.c_str());
-            set_reconstruction_error(ctx, "reconstruction failed: section out of range");
-            return false;
-        }
-        if (!bytes.empty()) {
-            std::memcpy(new_image.data() + section->offset, bytes.data(), bytes.size());
-        }
+        LOGE("Reconstruction failed: section without data block name=%s",
+             section->resolved_name.empty() ? "<unnamed>" : section->resolved_name.c_str());
+        set_reconstruction_error(ctx, "reconstruction failed: section without data block");
+        return false;
     }
 
     std::memcpy(new_image.data(), &header_model_.raw, sizeof(Elf64_Ehdr));

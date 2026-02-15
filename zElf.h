@@ -342,10 +342,6 @@ public:
     // 公共方法 - 注入/扩容辅助数据结构
     // ========================================================================
 
-    /**
-     * @struct LoadMergeState
-     * @brief 单个 PT_LOAD 扩容前后的状态快照
-     */
     struct LoadMergeState {
         int idx = -1;
         Elf64_Off old_offset = 0;
@@ -358,10 +354,6 @@ public:
         Elf64_Xword new_memsz = 0;
     };
 
-    /**
-     * @struct OldSectionState
-     * @brief Section 扩容前的地址/偏移快照
-     */
     struct OldSectionState {
         Elf64_Off offset = 0;
         Elf64_Addr addr = 0;
@@ -369,10 +361,6 @@ public:
         Elf64_Xword flags = 0;
     };
 
-    /**
-     * @struct SegmentRelocation
-     * @brief donor->target 段迁移映射
-     */
     struct SegmentRelocation {
         Elf64_Off donor_offset = 0;
         Elf64_Xword donor_filesz = 0;
@@ -382,10 +370,6 @@ public:
         Elf64_Addr new_vaddr = 0;
     };
 
-    /**
-     * @struct LoadExpansionResult
-     * @brief LOAD 扩容后的汇总结果
-     */
     struct LoadExpansionResult {
         std::vector<LoadMergeState> load_states;
         std::unordered_map<int, size_t> load_state_pos;
@@ -442,20 +426,12 @@ private:
     // 友元类
     // ========================================================================
 
-    /**
-     * @brief 地址重写器需要访问私有成员
-     */
     friend class zElfAddressRewriter;
 
     // ========================================================================
     // 私有数据结构
     // ========================================================================
 
-    /**
-     * @struct PendingBlob
-     * @brief 待注入的数据块
-     * @note 用于代码注入等操作，在重构时写入文件
-     */
     struct PendingBlob {
         Elf64_Off offset = 0;        ///< 文件偏移（0 表示自动分配）
         Elf64_Addr vaddr = 0;         ///< 虚拟地址（用于地址计算）
@@ -463,13 +439,6 @@ private:
         std::vector<uint8_t> bytes;  ///< 数据内容
     };
 
-    /**
-     * @struct LayoutRules
-     * @brief 从原始文件提取的布局规则与版本信息
-     *
-     * 该结构保存"可推断布局"的必要元数据，
-     * 用于在重构时复现原始布局规则并自动计算派生数据。
-     */
     struct LayoutRules {
         bool valid = false;                 ///< 是否已完成规则提取。
         uint32_t rule_version = 2;          ///< 规则版本号（便于后续扩展）。
@@ -483,49 +452,20 @@ private:
     // 私有成员 - Model View
     // ========================================================================
 
-    /**
-     * @brief ELF Header 模型
-     * @note 现代 C++ 封装，提供类型安全的操作
-     */
     zElfHeader header_model_;
 
-    /**
-     * @brief Program Header Table 模型
-     * @note 使用 vector<zProgramTableElement> 管理
-     */
     zElfProgramHeaderTable ph_table_model_;
 
-    /**
-     * @brief Section Header Table 模型
-     * @note 使用 vector<unique_ptr<zSectionTableElement>> 管理（多态）
-     */
     zElfSectionHeaderTable sh_table_model_;
 
-    /**
-     * @brief 文件镜像（完整的文件内容）
-     * @note Model View 的数据源，修改后需要重构
-     */
     std::vector<uint8_t> file_image_;
 
-    /**
-     * @brief 原始加载路径（用于 backup 重新解析）
-     */
     std::string source_path_;
 
-    /**
-     * @brief 待注入的数据块列表
-     * @note 在 reconstruction 时会分配空间并写入文件
-     */
     std::vector<PendingBlob> pending_blobs_;
 
-    /**
-     * @brief 布局规则快照（用于“元数据驱动重构”）。
-     */
     LayoutRules layout_rules_;
 
-    /**
-     * @brief 最近一次失败的错误信息（成功时为空）。
-     */
     std::string last_error_;
 
     // ========================================================================

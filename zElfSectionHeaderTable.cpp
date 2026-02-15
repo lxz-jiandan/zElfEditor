@@ -1,7 +1,16 @@
 #include "zElfSectionHeaderTable.h"
 #include "zLog.h"
 
+#include <algorithm>
+#include <unordered_map>
+
 // 根据 section 类型与名称选择合适的模型派生类（所有类定义在同一文件以减少文件数量）。
+/**
+ * @brief 根据 shdr 类型/名称创建对应的 section 模型。
+ * @param raw 原始 section header。
+ * @param section_name 解析后的节名。
+ * @return 返回新创建的 section 对象。
+ */
 static std::unique_ptr<zSectionTableElement> create_section_element_from_shdr(const Elf64_Shdr& raw,
                                                                               const std::string& section_name) {
     // Step 1: 字符串表节优先构造 zStrTabSection。
@@ -38,7 +47,37 @@ static std::unique_ptr<zSectionTableElement> create_section_element_from_shdr(co
     return std::make_unique<zSectionTableElement>();
 }
 
+namespace {
+struct RawBlockKey {
+    Elf64_Off offset = 0;
+    Elf64_Xword size = 0;
+};
+
+struct RawBlockKeyHash {
+    size_t operator()(const RawBlockKey& key) const {
+        const uint64_t a = (uint64_t)key.offset;
+        const uint64_t b = (uint64_t)key.size;
+        return (size_t)(a ^ (b + 0x9e3779b97f4a7c15ULL + (a << 6) + (a >> 2)));
+    }
+};
+
+struct RawBlockKeyEq {
+    bool operator()(const RawBlockKey& a, const RawBlockKey& b) const {
+        return a.offset == b.offset && a.size == b.size;
+    }
+};
+} // namespace
+
 // 从原始 SHT 与文件字节构建多态 section 模型。
+/**
+ * @brief 从原始 SHT 与文件数据构建 section 模型。
+ * @param file_data ELF 文件字节起始地址。
+ * @param file_size 文件大小（字节）。
+ * @param section_headers 原始 section header 数组。
+ * @param section_count section 数量。
+ * @param shstrndx .shstrtab 索引。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool zElfSectionHeaderTable::fromRaw(const uint8_t* file_data,
                                      size_t file_size,
                                      const Elf64_Shdr* section_headers,
@@ -67,6 +106,7 @@ bool zElfSectionHeaderTable::fromRaw(const uint8_t* file_data,
     }
 
     // Step 3: 逐节解析，构建多态模型并加载 payload。
+    std::unordered_map<RawBlockKey, std::shared_ptr<zDataBlock>, RawBlockKeyHash, RawBlockKeyEq> blocks;
     elements.reserve(section_count);
     for (size_t idx = 0; idx < section_count; ++idx) {
         const Elf64_Shdr& raw = section_headers[idx];
@@ -83,10 +123,24 @@ bool zElfSectionHeaderTable::fromRaw(const uint8_t* file_data,
             if ((uint64_t)raw.sh_offset + raw.sh_size > file_size) {
                 return false;
             }
+            RawBlockKey key{raw.sh_offset, raw.sh_size};
+            std::shared_ptr<zDataBlock> block;
+            auto it = blocks.find(key);
+            if (it == blocks.end()) {
+                block = std::make_shared<zDataBlock>();
+                block->offset = raw.sh_offset;
+                block->size = raw.sh_size;
+                block->addralign = raw.sh_addralign == 0 ? 1 : raw.sh_addralign;
+                blocks.emplace(key, block);
+            } else {
+                block = it->second;
+            }
+            block->addralign = std::max<Elf64_Xword>(block->addralign,
+                                                     raw.sh_addralign == 0 ? 1 : raw.sh_addralign);
+            item->bindDataBlock(block, idx);
             item->parseFromBytes(file_data + raw.sh_offset, (size_t)raw.sh_size);
         }
         item->syncHeader();
-        item->markPayloadFromFile();
         elements.push_back(std::move(item));
         LOGD("解析 Section[%zu] name=%s type=0x%x off=0x%llx size=0x%llx",
              idx,
@@ -101,6 +155,11 @@ bool zElfSectionHeaderTable::fromRaw(const uint8_t* file_data,
 }
 
 // 将 section 模型序列化回原始 SHT。
+/**
+ * @brief 将 section 模型序列化为原始 Elf64_Shdr 数组。
+ * 无入参。
+ * @return 返回序列化后的 section header 数组。
+ */
 std::vector<Elf64_Shdr> zElfSectionHeaderTable::toRaw() const {
     // Step 1: 预留输出数组。
     std::vector<Elf64_Shdr> out;
@@ -113,6 +172,11 @@ std::vector<Elf64_Shdr> zElfSectionHeaderTable::toRaw() const {
 }
 
 // 按节名查找索引（找不到返回 -1）。
+/**
+ * @brief 按名称查找 section 索引。
+ * @param section_name 节名称字符串。
+ * @return 找到返回索引，未找到返回 -1。
+ */
 int zElfSectionHeaderTable::findByName(const std::string& section_name) const {
     // Step 1: 线性查找名称匹配项。
     for (size_t idx = 0; idx < elements.size(); ++idx) {
@@ -125,12 +189,22 @@ int zElfSectionHeaderTable::findByName(const std::string& section_name) const {
 }
 
 // 获取可写 section 对象。
+/**
+ * @brief 按索引获取 section（可写）。
+ * @param idx section 索引。
+ * @return 索引有效返回指针，否则返回 nullptr。
+ */
 zSectionTableElement* zElfSectionHeaderTable::get(size_t idx) {
     // Step 1: 边界检查后返回可写指针。
     return idx < elements.size() ? elements[idx].get() : nullptr;
 }
 
 // 获取只读 section 对象。
+/**
+ * @brief 按索引获取 section（只读）。
+ * @param idx section 索引。
+ * @return 索引有效返回指针，否则返回 nullptr。
+ */
 const zSectionTableElement* zElfSectionHeaderTable::get(size_t idx) const {
     // Step 1: 边界检查后返回只读指针。
     return idx < elements.size() ? elements[idx].get() : nullptr;

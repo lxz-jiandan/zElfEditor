@@ -41,7 +41,7 @@ static constexpr size_t kMaxElfFileSize = 512ULL * 1024 * 1024;
 namespace zElfLoader {
 
 /**
- * @brief 加载并解析 ELF 文件（命名空间级别的便捷函数）
+ * @brief 加载文件与解析。
  *
  * 这是一个高层封装函数，执行完整的加载和解析流程。
  * 如果任何步骤失败，对象会保持在一致但不完整的状态。
@@ -77,13 +77,9 @@ bool loadFileAndParse(zElf* elf, const char* elf_path) {
 // ============================================================================
 
 /**
- * @brief 默认构造函数
- *
- * 创建一个空的 zElf 对象，所有指针初始化为 nullptr。
- * 需要后续调用 load_elf_file() 或 zElfLoader::loadFileAndParse() 加载文件。
- *
- * @note 使用此构造函数后，对象处于未初始化状态
- * @see zElf::load_elf_file()
+ * @brief 默认构造，不加载文件。
+ * 无入参。
+ * @return 无返回值。
  */
 zElf::zElf() {
     // Step 1: 默认构造仅打印日志，不执行加载。
@@ -91,20 +87,9 @@ zElf::zElf() {
 }
 
 /**
- * @brief 从文件路径构造
- *
- * 便捷构造函数，自动加载并解析指定的 ELF 文件。
- * 如果加载失败，对象会被部分初始化（可查询但不完整）。
- *
- * 等价于：
- * @code
- * zElf elf;
- * zElfLoader::loadFileAndParse(&elf, elf_file_name);
- * @endcode
- *
- * @param elf_file_name ELF 文件路径，必须非空
- *
- * @note 构造函数不抛出异常，需要检查对象状态判断是否加载成功
+ * @brief 构造并尝试加载指定 ELF 文件。
+ * @param elf_file_name ELF 文件路径（可为 nullptr）。
+ * @return 无返回值。
  */
 zElf::zElf(const char* elf_file_name) {
     // Step 1: 输出参数日志，便于定位调用入口。
@@ -118,7 +103,7 @@ zElf::zElf(const char* elf_file_name) {
 // ============================================================================
 
 /**
- * @brief 从磁盘加载 ELF 文件
+ * @brief 加载ELF文件。
  *
  * 完整的文件加载流程，包括文件读取、格式验证和 Model View 构建。
  * 这是 ELF 解析的入口函数。
@@ -259,6 +244,11 @@ bool zElf::load_elf_file(const char* elf_path) {
     return true;
 }
 
+/**
+ * @brief 载入失败时回滚内部状态到干净状态。
+ * @param old_source 失败前的源路径，用于回滚。
+ * @return 无返回值。
+ */
 void zElf::resetOnLoadFailure(const std::string& old_source) {
     // Step 1: 清空文件镜像，避免半旧半新数据。
     file_image_.clear();
@@ -278,7 +268,7 @@ void zElf::resetOnLoadFailure(const std::string& old_source) {
 // ============================================================================
 
 /**
- * @brief 虚拟地址 → 文件偏移转换
+ * @brief 将虚拟地址映射到文件偏移（仅 PT_LOAD）。
  *
  * 遍历所有 PT_LOAD 段，查找包含 vaddr 的段，计算对应的文件偏移。
  *
@@ -297,9 +287,9 @@ void zElf::resetOnLoadFailure(const std::string& old_source) {
  * vaddr=0x402500 → 失败 (在 BSS 范围，无对应文件偏移)
  * ```
  *
- * @param vaddr 虚拟地址
- * @param off [输出] 文件偏移
- * @return true 成功（vaddr 被某个 PT_LOAD 映射且在文件范围内），false 失败
+ * @param vaddr 虚拟地址。
+ * @param off [输出] 文件偏移。
+ * @return 映射成功返回 true，否则返回 false。
  *
  * @note 使用 Model View (ph_table_model_)
  * @note 只检查 PT_LOAD 段（PT_DYNAMIC 等不参与地址映射）
@@ -330,7 +320,7 @@ bool zElf::vaddrToFileOffset(Elf64_Addr vaddr, Elf64_Off* off) const {
 }
 
 /**
- * @brief 文件偏移 → 虚拟地址转换（反向转换）
+ * @brief 将文件偏移映射到虚拟地址（仅 PT_LOAD）。
  *
  * 遍历所有 PT_LOAD 段，查找包含 off 的段，计算对应的虚拟地址。
  * 这是 vaddrToFileOffset() 的反向操作。
@@ -349,8 +339,8 @@ bool zElf::vaddrToFileOffset(Elf64_Addr vaddr, Elf64_Off* off) const {
  * off=0x3000 → 失败 (不在任何 LOAD 段范围内)
  * ```
  *
- * @param off 文件偏移
- * @return 虚拟地址（失败返回 0）
+ * @param off 文件偏移。
+ * @return 成功返回虚拟地址，失败返回 0。
  *
  * @note 返回 0 可能表示失败，也可能是合法的虚拟地址 0
  * @note 只检查 PT_LOAD 段（其他段不参与地址映射）
@@ -377,7 +367,7 @@ Elf64_Addr zElf::fileOffsetToVaddr(Elf64_Off off) const {
 // ============================================================================
 
 /**
- * @brief 计算当前文件的最大结束偏移
+ * @brief 计算当前 PT_LOAD 覆盖的最大文件末尾偏移。
  *
  * 遍历所有 PT_LOAD 段，找到最大的文件结束位置（p_offset + p_filesz）。
  * 这个值用于确定在哪里分配新的数据块，避免与现有内容冲突。
@@ -396,7 +386,7 @@ Elf64_Addr zElf::fileOffsetToVaddr(Elf64_Off off) const {
  * currentMaxFileEnd() = max(0x3000, 0x2000, 0x3500) = 0x3500
  * ```
  *
- * @return 文件的最大结束偏移（字节）
+ * @return 文件的最大结束偏移（字节）。
  *
  * @note 使用 Model View (ph_table_model_)
  * @note 只考虑 PT_LOAD 段（其他段不占文件空间或不需要加载）
@@ -419,7 +409,7 @@ uint64_t zElf::currentMaxFileEnd() const {
 }
 
 /**
- * @brief 计算当前最大的 LOAD 段虚拟地址结束位置
+ * @brief 计算当前 PT_LOAD 覆盖的最大虚拟地址末尾。
  *
  * 遍历所有 PT_LOAD 段，找到最大的虚拟地址结束位置（p_vaddr + p_memsz）。
  * 这个值用于确定新段的虚拟地址，确保不与现有段冲突。
@@ -437,7 +427,7 @@ uint64_t zElf::currentMaxFileEnd() const {
  * currentMaxLoadVaddrEnd() = max(0x402000, 0x413000) = 0x413000
  * ```
  *
- * @return 最大的虚拟地址结束位置
+ * @return 最大的虚拟地址结束位置。
  *
  * @note 使用 Model View (ph_table_model_)
  * @note 只考虑 PT_LOAD 段（其他段不参与虚拟地址空间布局）

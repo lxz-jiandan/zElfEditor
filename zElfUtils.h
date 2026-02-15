@@ -81,10 +81,31 @@ struct ElfError {
     Code code = OK;
     std::string message;
 
+/**
+ * @brief 判断是否为 OK 状态。
+ * 无入参。
+ * @return code 为 OK 返回 true，否则返回 false。
+ */
     bool ok() const { return code == OK; }
+/**
+ * @brief bool 转换，等价于 ok()。
+ * 无入参。
+ * @return code 为 OK 返回 true，否则返回 false。
+ */
     explicit operator bool() const { return code == OK; }
 
+/**
+ * @brief 构造一个成功状态的错误对象。
+ * 无入参。
+ * @return 返回 code=OK 的 ElfError。
+ */
     static ElfError success() { return {OK, {}}; }
+/**
+ * @brief 构造指定错误码与消息的错误对象。
+ * @param c 错误码。
+ * @param msg 错误描述消息。
+ * @return 返回构造后的 ElfError。
+ */
     static ElfError make(Code c, const std::string& msg) { return {c, msg}; }
 };
 
@@ -129,6 +150,13 @@ constexpr Elf64_Sxword DT_ANDROID_RELASZ_TAG   = 0x60000012;
 bool is_file_backed_section(const zSectionTableElement* sec);
 
 // 安全加法：检测 uint64 溢出。
+/**
+ * @brief 安全加法：检测 uint64 溢出。
+ * @param a 加数 A。
+ * @param b 加数 B。
+ * @param out [输出] 计算结果。
+ * @return 未溢出返回 true，否则返回 false。
+ */
 inline bool add_u64_checked(uint64_t a, uint64_t b, uint64_t* out) {
     // Step 1: 校验输出指针。
     if (!out) {
@@ -143,6 +171,13 @@ inline bool add_u64_checked(uint64_t a, uint64_t b, uint64_t* out) {
 }
 
 // 安全乘法：检测 uint64 溢出。
+/**
+ * @brief 安全乘法：检测 uint64 溢出。
+ * @param a 乘数 A。
+ * @param b 乘数 B。
+ * @param out [输出] 计算结果。
+ * @return 未溢出返回 true，否则返回 false。
+ */
 inline bool mul_u64_checked(uint64_t a, uint64_t b, uint64_t* out) {
     if (!out) {
         return false;
@@ -155,6 +190,12 @@ inline bool mul_u64_checked(uint64_t a, uint64_t b, uint64_t* out) {
 }
 
 // 通用向上对齐工具（带溢出保护）。
+/**
+ * @brief 计算向上对齐后的值（uint64 版）。
+ * @param value 原始值。
+ * @param align 对齐粒度（0 表示不对齐）。
+ * @return 返回对齐后的值，溢出时返回 UINT64_MAX。
+ */
 inline uint64_t align_up_u64(uint64_t value, uint64_t align) {
     // Step 1: 对齐值为 0 时直接返回原值。
     if (align == 0) {
@@ -175,6 +216,12 @@ inline uint64_t align_up_u64(uint64_t value, uint64_t align) {
 }
 
 // 通用向上对齐工具（Elf64_Off 版本，带溢出保护）。
+/**
+ * @brief 计算向上对齐后的值（Elf64_Off 版）。
+ * @param value 原始值。
+ * @param align 对齐粒度（0 表示不对齐）。
+ * @return 返回对齐后的值，溢出时返回最大值。
+ */
 inline Elf64_Off align_up_off(Elf64_Off value, Elf64_Off align) {
     // Step 1: 对齐值为 0 时直接返回原值。
     if (align == 0) {
@@ -195,6 +242,14 @@ inline Elf64_Off align_up_off(Elf64_Off value, Elf64_Off align) {
 }
 
 // 判断两个区间是否重叠。
+/**
+ * @brief 判断两个区间是否重叠。
+ * @param a_begin 区间 A 起点。
+ * @param a_size 区间 A 大小（字节）。
+ * @param b_begin 区间 B 起点。
+ * @param b_size 区间 B 大小（字节）。
+ * @return 重叠返回 true，否则返回 false。
+ */
 inline bool ranges_overlap_u64(uint64_t a_begin, uint64_t a_size,
                                uint64_t b_begin, uint64_t b_size) {
     // Step 1: 任一 size 为 0 时视为不重叠。
@@ -215,6 +270,14 @@ inline bool ranges_overlap_u64(uint64_t a_begin, uint64_t a_size,
 }
 
 // 判断地址区间是否完全落在给定基址区间内。
+/**
+ * @brief 判断地址区间是否完全落在给定基址区间内。
+ * @param base 基址起点。
+ * @param size 基址区间大小（字节）。
+ * @param addr 目标区间起点。
+ * @param addr_size 目标区间大小（字节）。
+ * @return 完全包含返回 true，否则返回 false。
+ */
 inline bool contains_addr_range_u64(uint64_t base, uint64_t size,
                                     uint64_t addr, uint64_t addr_size) {
     // Step 1: size 为 0 时不可能包含。
@@ -239,12 +302,22 @@ inline bool contains_addr_range_u64(uint64_t base, uint64_t size,
 }
 
 // 判断是否为 2 的幂。
+/**
+ * @brief 判断是否为 2 的幂。
+ * @param value 待判断的数值。
+ * @return 是 2 的幂返回 true，否则返回 false。
+ */
 inline bool is_power_of_two_u64(uint64_t value) {
     // Step 1: 利用位运算判断 2 的幂。
     return value != 0 && (value & (value - 1)) == 0;
 }
 
 // 判断是否为保留/特殊节索引。
+/**
+ * @brief 判断是否为保留/特殊节索引。
+ * @param shndx 节索引值。
+ * @return 是特殊索引返回 true，否则返回 false。
+ */
 inline bool is_special_shndx(uint16_t shndx) {
     // Step 1: 检查是否为未定义/绝对/公共索引。
     if (shndx == SHN_UNDEF || shndx == SHN_ABS || shndx == SHN_COMMON) {
@@ -255,6 +328,13 @@ inline bool is_special_shndx(uint16_t shndx) {
 }
 
 // 小端读取 32 位整数。
+/**
+ * @brief 从字节数组读取小端 32 位整数。
+ * @param bytes 字节数组。
+ * @param off 起始偏移。
+ * @param out [输出] 读取结果。
+ * @return 成功返回 true，失败返回 false。
+ */
 inline bool read_u32_le_bytes(const std::vector<uint8_t>& bytes,
                               size_t off, uint32_t* out) {
     // Step 1: 校验输出指针与范围。
@@ -270,6 +350,13 @@ inline bool read_u32_le_bytes(const std::vector<uint8_t>& bytes,
 }
 
 // 小端写入 32 位整数。
+/**
+ * @brief 向字节数组写入小端 32 位整数。
+ * @param bytes 字节数组。
+ * @param off 起始偏移。
+ * @param value 要写入的值。
+ * @return 成功返回 true，失败返回 false。
+ */
 inline bool write_u32_le_bytes(std::vector<uint8_t>* bytes,
                                size_t off, uint32_t value) {
     // Step 1: 校验指针与范围。

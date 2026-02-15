@@ -17,6 +17,13 @@
 
 namespace {
 
+/**
+ * @brief 从动态表条目数组收集首个出现的动态 tag。
+ * @param entries 动态条目数组指针。
+ * @param count 条目数量。
+ * @param tags [输出] 动态 tag -> 值的映射。
+ * @return 无返回值。
+ */
 void collect_dynamic_tags_from_entries(const Elf64_Dyn* entries,
                                        size_t count,
                                        std::unordered_map<int64_t, uint64_t>* tags) {
@@ -43,6 +50,12 @@ void collect_dynamic_tags_from_entries(const Elf64_Dyn* entries,
 // 从 zElfUtils.h 迁入的函数实现（需要完整类型定义）
 // ============================================================================
 
+/**
+ * @brief 按 section 的文件偏移（或 addr）排序。
+ * @param a 第一个 section 索引。
+ * @param b 第二个 section 索引。
+ * @return a 在 b 之前返回 true，否则返回 false。
+ */
 bool SectionIndexOffsetLess::operator()(size_t a, size_t b) const {
     if (!elements || a >= elements->size() || b >= elements->size()) {
         return a < b;
@@ -59,6 +72,11 @@ bool SectionIndexOffsetLess::operator()(size_t a, size_t b) const {
     return an < bn;
 }
 
+/**
+ * @brief 判断是否为文件持有文件数据节。
+ * @param sec 目标 Section 对象。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool is_file_backed_section(const zSectionTableElement* sec) {
     if (!sec || sec->type == SHT_NULL || sec->type == SHT_NOBITS) {
         return false;
@@ -67,6 +85,11 @@ bool is_file_backed_section(const zSectionTableElement* sec) {
 }
 
 // 根据 PT_LOAD 的 p_align 推断运行时页大小（默认 4KB）。
+/**
+ * @brief 从 PT_LOAD 的 p_align 推断运行时页大小。
+ * @param phs Program Header 列表。
+ * @return 推断出的页大小（字节）。
+ */
 uint64_t infer_runtime_page_size_from_phdrs(
         const std::vector<zProgramTableElement>& phs) {
     // Step 1: 以 4KB 作为默认页大小。
@@ -90,6 +113,12 @@ uint64_t infer_runtime_page_size_from_phdrs(
 }
 
 // 判断 LOAD 段的权限标志是否匹配 section 标志。
+/**
+ * @brief 加载段匹配节标志。
+ * @param ph Program Header 对象。
+ * @param section 目标 Section 对象。
+ * @return 成功返回 true，失败返回 false。
+ */
 bool load_segment_matches_section_flags(
         const zProgramTableElement& ph,
         const zSectionTableElement& section) {
@@ -109,6 +138,11 @@ bool load_segment_matches_section_flags(
 
 // 判断动态标签是否表示"地址指针字段"。
 // 使用最完整的版本（包含 DT_TLSDESC_PLT/GOT）。
+/**
+ * @brief 判断动态 tag 是否为地址指针类字段。
+ * @param tag 动态表 tag。
+ * @return 是指针类 tag 返回 true，否则返回 false。
+ */
 bool is_dynamic_pointer_tag(Elf64_Sxword tag) {
     // Step 1: 根据 tag 判断是否为指针型动态项（影响重定位与地址修复）。
     switch (tag) {
@@ -141,6 +175,16 @@ bool is_dynamic_pointer_tag(Elf64_Sxword tag) {
 }
 
 // 从 PT_DYNAMIC 段读取动态条目（6 参数完整版本）。
+/**
+ * @brief 从 PT_DYNAMIC 段读取动态条目。
+ * @param elf ELF 对象。
+ * @param out_entries [输出] 动态条目数组。
+ * @param out_off [输出] PT_DYNAMIC 文件偏移。
+ * @param out_size [输出] PT_DYNAMIC 文件大小。
+ * @param out_has_pt_dynamic [输出] 是否存在 PT_DYNAMIC。
+ * @param error 可选错误信息输出。
+ * @return 读取成功返回 true，失败返回 false。
+ */
 bool read_dynamic_entries_from_phdr(
         const zElf& elf,
         std::vector<Elf64_Dyn>* out_entries,
@@ -218,6 +262,13 @@ bool read_dynamic_entries_from_phdr(
 
 // 收集动态标签到 map（优先 SHT_DYNAMIC，必要时回退 PT_DYNAMIC）。
 // 调用 read_dynamic_entries_from_phdr 而非内嵌 lambda。
+/**
+ * @brief 收集 ELF 中的动态标签（优先 SHT_DYNAMIC，回退 PT_DYNAMIC）。
+ * @param elf ELF 对象。
+ * @param tags [输出] 动态 tag -> 值的映射。
+ * @param error 可选错误信息输出。
+ * @return 收集成功返回 true，失败返回 false。
+ */
 bool collect_dynamic_tags(
         const zElf& elf,
         std::unordered_map<int64_t, uint64_t>* tags,
@@ -287,6 +338,11 @@ bool collect_dynamic_tags(
 // ============================================================================
 
 // 组合 name/type/flags 形成分组 key（用于 ordinal 计算）。
+/**
+ * @brief 构建 section 的分组 key（name/type/flags）。
+ * @param sec 目标 section。
+ * @return 返回分组 key 字符串。
+ */
 std::string build_identity_group_key(const zSectionTableElement* sec) {
     if (!sec) {
         return std::string();
@@ -296,6 +352,12 @@ std::string build_identity_group_key(const zSectionTableElement* sec) {
 }
 
 // 组装 section 的稳定身份标识。
+/**
+ * @brief 构建 section 的稳定身份标识。
+ * @param sec 目标 section。
+ * @param ordinal 该 section 在同组内的序号。
+ * @return 返回 section 身份信息。
+ */
 zSectionIdentity build_section_identity(const zSectionTableElement* sec, uint32_t ordinal) {
     zSectionIdentity id;
     if (!sec) {
@@ -314,6 +376,12 @@ zSectionIdentity build_section_identity(const zSectionTableElement* sec, uint32_
 }
 
 // 为 section 表中的所有节计算 ordinal（同 name/type/flags 组内递增）。
+/**
+ * @brief 构建节ordinals。
+ * @param sh_table Section Header 表模型。
+ * @param out_ordinals 输出ordinals。
+ * @return 无返回值。
+ */
 void build_section_ordinals(const zElfSectionHeaderTable& sh_table,
                             std::vector<uint32_t>* out_ordinals) {
     if (!out_ordinals) {
@@ -354,6 +422,12 @@ void build_section_ordinals(const zElfSectionHeaderTable& sh_table,
 }
 
 // 为 section 表中的所有节生成完整身份缓存。
+/**
+ * @brief 为所有 section 生成完整身份缓存。
+ * @param sh_table Section Header 表模型。
+ * @param out_ids [输出] identity 列表。
+ * @return 无返回值。
+ */
 void build_section_identity_cache(const zElfSectionHeaderTable& sh_table,
                                   std::vector<zSectionIdentity>* out_ids) {
     if (!out_ids) {
