@@ -84,6 +84,8 @@ bool loadFileAndParse(zElf* elf, const char* elf_path) {
 zElf::zElf() {
     // Step 1: 默认构造仅打印日志，不执行加载。
     LOGD("Default constructor called");
+    // Step 2: 绑定 Section 表所属对象（用于后续扩容 API）。
+    sh_table_model_.bindOwner(this);
 }
 
 /**
@@ -94,7 +96,9 @@ zElf::zElf() {
 zElf::zElf(const char* elf_file_name) {
     // Step 1: 输出参数日志，便于定位调用入口。
     LOGD("Constructor called with elf_file_name: %s", elf_file_name ? elf_file_name : "(null)");
-    // Step 2: 尝试加载并解析文件。
+    // Step 2: 绑定 Section 表所属对象（用于后续扩容 API）。
+    sh_table_model_.bindOwner(this);
+    // Step 3: 尝试加载并解析文件。
     zElfLoader::loadFileAndParse(this, elf_file_name);
 }
 
@@ -232,6 +236,7 @@ bool zElf::load_elf_file(const char* elf_path) {
             resetOnLoadFailure(old_source);
             return false;  // Section 解析失败
         }
+        sh_table_model_.bindOwner(this);
         LOGI("Section Header 解析完成：%u 个条目，shstrndx=%u", header.e_shnum, header.e_shstrndx);
     }
 
@@ -240,6 +245,8 @@ bool zElf::load_elf_file(const char* elf_path) {
 
     // Step 8: 清空状态标志。
     pending_blobs_.clear();        // 新加载的文件没有待注入数据
+    relayout_old_sections_.clear();
+    allow_relayout_ = false;
     LOGI("加载完成：%s", elf_path);
     return true;
 }
@@ -258,7 +265,9 @@ void zElf::resetOnLoadFailure(const std::string& old_source) {
     sh_table_model_.elements.clear();
     // Step 3: 清空待注入数据与布局规则。
     pending_blobs_.clear();
+    relayout_old_sections_.clear();
     layout_rules_ = LayoutRules{};
+    allow_relayout_ = false;
     // Step 4: 回滚路径，避免指向失败的文件。
     source_path_ = old_source;
 }

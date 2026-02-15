@@ -1638,22 +1638,31 @@ bool zElf::reconstructionStep3LayoutData(ReconstructionContext* ctx) {
     }
 
     // Step 5: 记录旧 section 地址快照与可执行节 payload（仅首次采样）。
-    if (!ctx->old_sections_ready) {
-        ctx->old_sections.clear();
-        ctx->exec_sections.clear();
+    const bool need_old_sections = !ctx->old_sections_ready;
+    const bool need_exec_sections = ctx->exec_sections.empty();
+    if (need_old_sections || need_exec_sections) {
+        if (need_old_sections) {
+            ctx->old_sections.clear();
+        }
+        if (need_exec_sections) {
+            ctx->exec_sections.clear();
+        }
         for (size_t idx = 0; idx < sh_table_model_.elements.size(); ++idx) {
             const auto* section = sh_table_model_.elements[idx].get();
             if (!section || section->size == 0) {
                 continue;
             }
-            if ((section->flags & SHF_ALLOC) != 0 && section->addr != 0) {
+            if (need_old_sections &&
+                (section->flags & SHF_ALLOC) != 0 &&
+                section->addr != 0) {
                 SectionSnapshot snap;
                 snap.index = idx;
                 snap.addr = section->addr;
                 snap.size = section->size;
                 ctx->old_sections.push_back(snap);
             }
-            if ((section->flags & SHF_EXECINSTR) != 0 &&
+            if (need_exec_sections &&
+                (section->flags & SHF_EXECINSTR) != 0 &&
                 section->type != SHT_NOBITS &&
                 section->addr != 0) {
                 ExecSectionSnapshot exec;
@@ -1669,7 +1678,9 @@ bool zElf::reconstructionStep3LayoutData(ReconstructionContext* ctx) {
                 }
             }
         }
-        ctx->old_sections_ready = true;
+        if (need_old_sections) {
+            ctx->old_sections_ready = true;
+        }
     }
 
     // Step 6: 延后地址相关修复（重定位/失败），在布局稳定后统一处理。

@@ -36,6 +36,10 @@ bool set_phdrs_after_layout(const ReconstructionContext* ctx,
 bool read_section_bytes(const zSectionTableElement* sec,
                         const std::vector<uint8_t>& file_image,
                         std::vector<uint8_t>* out);
+bool apply_basic_relocations_after_layout(const zElf& elf,
+                                          const ReconstructionContext* ctx,
+                                          zElfSectionHeaderTable& sh_table,
+                                          const zElfHeader& header);
 
 namespace {
 
@@ -786,6 +790,14 @@ bool try_layout_sections_by_metadata(zElfSectionHeaderTable& sh_table,
                  sec->resolved_name.empty() ? "<unnamed>" : sec->resolved_name.c_str(),
                  (unsigned long long)rule.offset,
                  (unsigned long long)header_block->size);
+            if (!force_movable_after) {
+                force_movable_after = true;
+                force_movable_after_off = (uint64_t)header_block->size;
+                LOGW("触发 header_block 后续固定规则降级：start_off=0x%llx",
+                     (unsigned long long)force_movable_after_off);
+            } else if ((uint64_t)header_block->size < force_movable_after_off) {
+                force_movable_after_off = (uint64_t)header_block->size;
+            }
         }
         // Step 7.1.2: 若落入“扩容区间”，降级为可移动块。
         if (!force_movable && expanded_guard_end > 0 &&
@@ -1476,6 +1488,222 @@ bool update_symbol_values_after_layout(const ReconstructionContext* ctx,
 }
 
 /**
+ * @brief 有符号扩展辅助。
+ * @param value 原始值。
+ * @param bits 位宽。
+ * @return 扩展后的有符号值。
+ */
+int64_t sign_extend(uint64_t value, unsigned bits) {
+    const uint64_t mask = 1ULL << (bits - 1);
+    return (int64_t)((value ^ mask) - mask);
+}
+
+/**
+ * @brief 读取小端 32-bit 指令。
+ * @param bytes 指令字节数组。
+ * @param off 偏移。
+ * @return 读取到的指令。
+ */
+uint32_t read_le32(const std::vector<uint8_t>& bytes, size_t off) {
+    return (uint32_t)bytes[off] |
+           ((uint32_t)bytes[off + 1] << 8) |
+           ((uint32_t)bytes[off + 2] << 16) |
+           ((uint32_t)bytes[off + 3] << 24);
+}
+
+/**
+ * @brief 写回小端 32-bit 指令。
+ * @param bytes 指令字节数组。
+ * @param off 偏移。
+ * @param value 指令值。
+ */
+void write_le32(std::vector<uint8_t>& bytes, size_t off, uint32_t value) {
+    bytes[off] = (uint8_t)(value & 0xFF);
+    bytes[off + 1] = (uint8_t)((value >> 8) & 0xFF);
+    bytes[off + 2] = (uint8_t)((value >> 16) & 0xFF);
+    bytes[off + 3] = (uint8_t)((value >> 24) & 0xFF);
+}
+
+/**
+ * @brief 修正 AArch64 PC 相对指令的目标地址（B/BL/ADR/ADRP）。
+ * @param ctx 重构上下文（提供 old->new 映射）。
+ * @param sh_table Section Header 表模型。
+ * @param error [输出] 错误信息。
+ * @return 修复成功返回 true，失败返回 false。
+ */
+bool patch_aarch64_pc_relative_instructions(const ReconstructionContext* ctx,
+                                            zElfSectionHeaderTable& sh_table,
+                                            std::string* error) {
+    if (!ctx) {
+        return true;
+    }
+    std::vector<Elf64_Addr> old_addr(sh_table.elements.size(), 0);
+    std::vector<Elf64_Xword> old_size(sh_table.elements.size(), 0);
+    for (const auto& snap : ctx->old_sections) {
+        if (snap.index < old_addr.size()) {
+            old_addr[snap.index] = snap.addr;
+            old_size[snap.index] = snap.size;
+        }
+    }
+    std::unordered_map<size_t, const ExecSectionSnapshot*> exec_map;
+    exec_map.reserve(ctx->exec_sections.size());
+    for (const auto& exec : ctx->exec_sections) {
+        exec_map[exec.index] = &exec;
+    }
+
+    size_t patched_count = 0;
+    const uint64_t page_mask = ~0xFFFULL;
+    auto map_old_page_to_new = [&](uint64_t old_page, uint64_t* out_new_page) -> bool {
+        if (!out_new_page) {
+            return false;
+        }
+        for (const auto& snap : ctx->old_sections) {
+            if (snap.size == 0 || snap.index >= sh_table.elements.size()) {
+                continue;
+            }
+            const auto* sec = sh_table.get(snap.index);
+            if (!sec || (sec->flags & SHF_ALLOC) == 0 || sec->addr == 0) {
+                continue;
+            }
+            const uint64_t start = (uint64_t)snap.addr & page_mask;
+            const uint64_t end = ((uint64_t)snap.addr + (uint64_t)snap.size - 1) & page_mask;
+            if (old_page < start || old_page > end) {
+                continue;
+            }
+            const uint64_t delta = (uint64_t)sec->addr - (uint64_t)snap.addr;
+            if ((delta & 0xFFFULL) != 0) {
+                if (error) {
+                    *error = "page shift not aligned for ADRP";
+                }
+                return false;
+            }
+            *out_new_page = old_page + delta;
+            return true;
+        }
+        return false;
+    };
+
+    for (size_t idx = 0; idx < sh_table.elements.size(); ++idx) {
+        auto* sec = sh_table.get(idx);
+        if (!sec || sec->size == 0) {
+            continue;
+        }
+        if ((sec->flags & SHF_EXECINSTR) == 0 || sec->type == SHT_NOBITS || sec->addr == 0) {
+            continue;
+        }
+        const Elf64_Addr old_base = old_addr[idx];
+        if (old_base == 0 || old_size[idx] == 0) {
+            continue;
+        }
+        std::vector<uint8_t>* payload = nullptr;
+        if (sec->data_block && sec->data_block->has_payload) {
+            payload = &sec->data_block->payload;
+        } else {
+            const auto it = exec_map.find(idx);
+            if (it == exec_map.end()) {
+                if (error) {
+                    *error = "missing exec section payload for branch patch";
+                }
+                return false;
+            }
+            sec->setBlockPayload(it->second->payload);
+            payload = &sec->data_block->payload;
+        }
+        if (!payload || payload->size() < 4) {
+            continue;
+        }
+        const uint64_t new_base = sec->addr;
+        const size_t limit = payload->size() & ~static_cast<size_t>(3);
+        for (size_t off = 0; off + 4 <= limit; off += 4) {
+            uint32_t insn = read_le32(*payload, off);
+            const uint64_t old_pc = (uint64_t)old_base + off;
+            const uint64_t new_pc = new_base + off;
+            const uint32_t op = insn >> 26;
+            if (op == 0x05 || op == 0x25) { // B / BL
+                const uint32_t imm26 = insn & 0x03FFFFFFu;
+                const int64_t simm = sign_extend(imm26, 26) << 2;
+                const uint64_t old_target = (uint64_t)((int64_t)old_pc + simm);
+                uint64_t new_target = 0;
+                if (!map_old_addr_to_new(ctx, sh_table, old_target, &new_target, nullptr)) {
+                    continue;
+                }
+                if (new_target == old_target) {
+                    continue;
+                }
+                const int64_t new_imm = (int64_t)new_target - (int64_t)new_pc;
+                if ((new_imm & 0x3) != 0) {
+                    if (error) {
+                        *error = "unaligned branch target after relayout";
+                    }
+                    return false;
+                }
+                const int64_t new_imm26 = new_imm >> 2;
+                if (new_imm26 < -(1LL << 25) || new_imm26 > ((1LL << 25) - 1)) {
+                    if (error) {
+                        *error = "branch target out of range after relayout";
+                    }
+                    return false;
+                }
+                const uint32_t patched = (insn & 0xFC000000u) |
+                                         (uint32_t)(new_imm26 & 0x03FFFFFFu);
+                write_le32(*payload, off, patched);
+                ++patched_count;
+                continue;
+            }
+            if ((insn & 0x9F000000u) == 0x10000000u || (insn & 0x9F000000u) == 0x90000000u) {
+                const bool is_adrp = (insn & 0x80000000u) != 0;
+                const uint32_t immlo = (insn >> 29) & 0x3u;
+                const uint32_t immhi = (insn >> 5) & 0x7FFFFu;
+                const uint32_t imm21 = (immhi << 2) | immlo;
+                const int64_t simm = sign_extend(imm21, 21);
+                uint64_t old_target = 0;
+                if (is_adrp) {
+                    old_target = (old_pc & page_mask) + ((uint64_t)simm << 12);
+                } else {
+                    old_target = (uint64_t)((int64_t)old_pc + simm);
+                }
+                uint64_t new_target = 0;
+                bool mapped = false;
+                if (!is_adrp) {
+                    mapped = map_old_addr_to_new(ctx, sh_table, old_target, &new_target, nullptr);
+                } else {
+                    mapped = map_old_page_to_new(old_target, &new_target);
+                }
+                if (!mapped || new_target == old_target) {
+                    continue;
+                }
+                int64_t new_imm21 = 0;
+                if (is_adrp) {
+                    const uint64_t new_page = new_target & page_mask;
+                    const uint64_t new_pc_page = new_pc & page_mask;
+                    new_imm21 = (int64_t)(new_page - new_pc_page) >> 12;
+                } else {
+                    new_imm21 = (int64_t)new_target - (int64_t)new_pc;
+                }
+                if (new_imm21 < -(1LL << 20) || new_imm21 > ((1LL << 20) - 1)) {
+                    if (error) {
+                        *error = "ADR/ADRP target out of range after relayout";
+                    }
+                    return false;
+                }
+                const uint32_t new_imm21_u = (uint32_t)(new_imm21 & 0x1FFFFFu);
+                const uint32_t new_immlo = new_imm21_u & 0x3u;
+                const uint32_t new_immhi = new_imm21_u >> 2;
+                const uint32_t patched = (insn & 0x9F00001Fu) |
+                                         (new_immlo << 29) |
+                                         (new_immhi << 5);
+                write_le32(*payload, off, patched);
+                ++patched_count;
+            }
+        }
+    }
+    if (patched_count > 0) {
+        LOGD("AArch64 PC 相对修复完成：count=%zu", patched_count);
+    }
+    return true;
+}
+
+/**
  * @brief 判断重定位类型是否为支持的基础重定位。
  * @param machine 目标机器架构（e_machine）。
  * @param type 重定位类型。
@@ -1602,6 +1830,14 @@ bool apply_basic_relocations_after_layout(const zElf& elf,
         LOGE("Reconstruction failed: ALLOC address changed but no relocation sections");
         return false;
     }
+    if (machine == EM_AARCH64) {
+        std::string patch_error;
+        if (!patch_aarch64_pc_relative_instructions(ctx, sh_table, &patch_error)) {
+            LOGE("Reconstruction failed: patch AArch64 PC-relative: %s",
+                 patch_error.empty() ? "<unknown>" : patch_error.c_str());
+            return false;
+        }
+    }
     LOGD("基础重定位修复完成：changed_section=%zu", changed_idx);
     return true;
 }
@@ -1616,6 +1852,21 @@ bool zElf::reconstructionStep1ValidateAndPrepare(ReconstructionContext* ctx) {
     if (!ctx) {
         LOGE("Reconstruction failed: null context at Step 1");
         return false;
+    }
+
+    // Step 1.1: 若允许重排且已有旧快照，提前注入 old_sections（用于后续重定位修复）。
+    if (allow_relayout_ && !relayout_old_sections_.empty()) {
+        ctx->old_sections.clear();
+        ctx->old_sections.reserve(relayout_old_sections_.size());
+        for (const auto& snap : relayout_old_sections_) {
+            SectionSnapshot out;
+            out.index = snap.index;
+            out.addr = snap.addr;
+            out.size = snap.size;
+            ctx->old_sections.push_back(out);
+        }
+        ctx->old_sections_ready = true;
+        LOGD("重排快照已注入：count=%zu", ctx->old_sections.size());
     }
 
     // Step 2: 动态标签校验，确保 Android REL 与 RELSZ 配对存在。

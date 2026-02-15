@@ -9,6 +9,34 @@
 #include <string>
 #include <vector>
 
+class zElf;
+
+/**
+ * @brief Section 扩容策略。
+ */
+enum class ExpandPolicy {
+    InPlaceOnly,   ///< 仅允许原地扩容（失败即返回）。
+    AllowRelayout  ///< 允许触发布局重排（地址变化可接受）。
+};
+
+/**
+ * @brief Section 扩容选项。
+ */
+struct SectionExpandOptions {
+    ExpandPolicy policy = ExpandPolicy::AllowRelayout;  ///< 扩容策略（默认允许重排）。
+    bool zero_fill = true;                            ///< PROGBITS 扩展时是否补 0。
+    uint64_t align = 0;                               ///< 额外对齐需求（0 表示不变）。
+    bool update_phdrs = true;                         ///< 是否同步扩展 PT_LOAD。
+};
+
+/**
+ * @brief Segment 扩容选项。
+ */
+struct SegmentExpandOptions {
+    ExpandPolicy policy = ExpandPolicy::AllowRelayout;  ///< 扩容策略（默认允许重排）。
+    int match_index = -1;                             ///< 同类型段匹配序号（-1 表示必须唯一）。
+};
+
 /**
  * @brief 文件数据块（section/segment 共享的区间）
  *
@@ -116,6 +144,35 @@ public:
 
     /** @brief 设置 data block payload（写入后视为权威字节）。 */
     void setBlockPayload(const std::vector<uint8_t>& bytes);
+
+    /**
+     * @brief 扩展当前 section 的大小（默认允许重排）。
+     * @param add_bytes 需要增加的字节数。
+     * @param opt 扩容选项（默认 InPlaceOnly）。
+     * @return 成功返回 true，失败返回 false。
+     */
+    bool expandSectionSize(uint64_t add_bytes, const SectionExpandOptions& opt = SectionExpandOptions{});
+
+    /**
+     * @brief 绑定所属 zElf 与索引（内部使用）。
+     * @param owner 所属 zElf 指针。
+     * @param index 当前 section 索引。
+     */
+    void bindOwner(zElf* owner, size_t index);
+
+    /**
+     * @brief 获取当前 section 索引（若未绑定返回 0）。
+     */
+    size_t index() const;
+
+    /**
+     * @brief 获取所属 zElf（未绑定返回 nullptr）。
+     */
+    zElf* owner() const;
+
+private:
+    zElf* owner_ = nullptr;  ///< 所属 zElf（用于回调扩容等操作）。
+    size_t index_ = 0;       ///< 在 SHT 中的索引位置。
 };
 
 // ============================================================================

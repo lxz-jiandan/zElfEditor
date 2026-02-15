@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+class zElf;
+
 /**
  * @brief Section Header Table 的模型容器。
  *
@@ -53,6 +55,15 @@ public:
      * @brief 获取指定索引的只读 section 对象。
      */
     const zSectionTableElement* get(size_t idx) const;
+
+    /**
+     * @brief 绑定所属 zElf（用于 section 反向回调）。
+     * @param owner 所属 zElf 指针。
+     */
+    void bindOwner(zElf* owner);
+
+private:
+    zElf* owner_ = nullptr;  ///< 所属 zElf 指针（可为空）。
 };
 
 #endif // OVERT_ZELF_SECTION_HEADER_TABLE_H

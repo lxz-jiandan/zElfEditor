@@ -255,6 +255,103 @@ public:
      */
     const zSectionTableElement* findSectionByName(const std::string& section_name) const;
 
+    // ========================================================================
+    // 公共方法 - 高级 API 分组（section/segment）
+    // ========================================================================
+
+    /**
+     * @brief Section 高级 API 入口。
+     */
+    class SectionApi {
+    public:
+        /**
+         * @brief 构造 SectionApi。
+         * @param elf 所属 zElf。
+         */
+        explicit SectionApi(zElf& elf);
+
+        /**
+         * @brief 列出所有 section（可写）。
+         * @return section 指针列表。
+         */
+        std::vector<zSectionTableElement*> list();
+
+        /**
+         * @brief 按名称获取 Section（可写）。
+         * @param section_name section 名称。
+         * @return 返回 Section 指针；不存在返回 nullptr。
+         */
+        zSectionTableElement* get(const std::string& section_name);
+
+        /**
+         * @brief 追加一个简单 section。
+         * @param name section 名称。
+         * @param type section 类型。
+         * @param flags section 标志。
+         * @param addralign 对齐。
+         * @param payload section 内容（NOBITS 可为空）。
+         * @param out_index [输出] 新 section 索引。
+         * @return 成功返回 true，失败返回 false。
+         */
+        bool addSimple(const std::string& name,
+                       Elf64_Word type,
+                       Elf64_Xword flags,
+                       Elf64_Xword addralign,
+                       const std::vector<uint8_t>& payload,
+                       size_t* out_index = nullptr);
+
+    private:
+        zElf& elf_;
+    };
+
+    /**
+     * @brief Segment 高级 API 入口。
+     */
+    class SegmentApi {
+    public:
+        /**
+         * @brief 构造 SegmentApi。
+         * @param elf 所属 zElf。
+         */
+        explicit SegmentApi(zElf& elf);
+
+        /**
+         * @brief 列出所有 segment（可写）。
+         * @return segment 指针列表。
+         */
+        std::vector<zProgramTableElement*> list();
+
+        /**
+         * @brief 按类型获取 segment（可写）。
+         * @param type 段类型。
+         * @param match_index 同类型匹配序号（-1 表示必须唯一）。
+         * @return 找到返回指针，失败返回 nullptr。
+         */
+        zProgramTableElement* getByType(Elf64_Word type, int match_index = -1);
+
+        /**
+         * @brief 追加一个 segment。
+         * @param type 段类型。
+         * @param flags_text 权限字符串（如 "R_X"）。
+         * @param out_index [输出] 新段索引。
+         * @return 成功返回 true，失败返回 false。
+         */
+        bool add(Elf64_Word type, const std::string& flags_text, size_t* out_index = nullptr);
+
+    private:
+        zElf& elf_;
+    };
+
+    /**
+     * @brief 获取 Section 高级 API。
+     */
+    SectionApi section();
+
+    /**
+     * @brief 获取 Segment 高级 API。
+     */
+    SegmentApi segment();
+
     /**
      * @brief 追加一个 Program Header。
      * @param ph 要追加的 Program Header。
@@ -287,6 +384,38 @@ public:
      * @brief 给指定 Section 追加空白数据（或扩大 NOBITS）。
      */
     bool addSectionPaddingByIndex(size_t idx, size_t pad_size);
+
+    /**
+     * @brief 扩展指定 Section 的大小（支持原地扩容或重排）。
+     * @param idx section 索引。
+     * @param add_bytes 需要增加的字节数。
+     * @param opt 扩容选项。
+     * @return 成功返回 true，失败返回 false。
+     */
+    bool expandSectionSizeByIndex(size_t idx, uint64_t add_bytes,
+                                  const SectionExpandOptions& opt = SectionExpandOptions{});
+
+    /**
+     * @brief 按名称扩展指定 Section 的大小（支持原地扩容或重排）。
+     * @param section_name section 名称。
+     * @param add_bytes 需要增加的字节数。
+     * @param opt 扩容选项。
+     * @return 成功返回 true，失败返回 false。
+     */
+    bool expandSection(const std::string& section_name,
+                       uint64_t add_bytes,
+                       const SectionExpandOptions& opt = SectionExpandOptions{});
+
+    /**
+     * @brief 按类型扩展指定 Segment 的 memsz（支持原地扩容或重排）。
+     * @param type 段类型（PT_*）。
+     * @param add_memsz 需要增加的 memsz。
+     * @param opt 扩容选项（match_index 用于多段同类时指定序号）。
+     * @return 成功返回 true，失败返回 false。
+     */
+    bool expandSegment(Elf64_Word type,
+                       uint64_t add_memsz,
+                       const SegmentExpandOptions& opt = SegmentExpandOptions{});
 
     /**
      * @brief 给指定 Program Header 增加零填充的内存大小（仅扩容 memsz）。
@@ -427,6 +556,8 @@ private:
     // ========================================================================
 
     friend class zElfAddressRewriter;
+    friend class SectionApi;
+    friend class SegmentApi;
 
     // ========================================================================
     // 私有数据结构
@@ -448,6 +579,15 @@ private:
         std::vector<zSectionLoadRule> section_load_rules; ///< section -> PT_LOAD 映射规则。
     };
 
+    /**
+     * @brief 允许重排时的旧 section 快照（用于 old->new 映射）。
+     */
+    struct RelayoutSectionSnapshot {
+        size_t index = 0;       ///< section 索引。
+        Elf64_Addr addr = 0;    ///< 旧虚拟地址。
+        Elf64_Xword size = 0;   ///< 旧尺寸。
+    };
+
     // ========================================================================
     // 私有成员 - Model View
     // ========================================================================
@@ -466,6 +606,10 @@ private:
 
     LayoutRules layout_rules_;
 
+    bool allow_relayout_ = false;  ///< 是否允许地址变化并触发重排。
+
+    std::vector<RelayoutSectionSnapshot> relayout_old_sections_; ///< 允许重排时的旧 section 快照。
+
     std::string last_error_;
 
     // ========================================================================
@@ -478,6 +622,11 @@ private:
      * @note 执行 10 阶段重构流程，详见 zElfReconstruction.cpp
      */
     bool reconstructionImpl();
+
+    /**
+     * @brief 重建 section 绑定关系（索引/数据块/对齐）。
+     */
+    void rebuildSectionBindings();
 
     /**
      * @brief 设置错误信息（内部）。

@@ -7,10 +7,14 @@
 #include <limits>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // is_file_backed_section、SectionIndexOffsetLess、build_identity_group_key、
 // build_section_ordinals、build_section_identity 已迁移到 zElfUtils.h/cpp。
+
+// 前置声明：解析权限字符串（实现位于本文件后部）。
+static Elf64_Word parse_pf_flags_text(const std::string& flags_text);
 
 namespace {
 
@@ -160,6 +164,7 @@ bool zElf::Reconstruction() {
     // Step 3: 输出重构结果（用于调用方判断）。
     if (ok) {
         LOGI("重构完成，文件大小=%zu", file_image_.size());
+        relayout_old_sections_.clear();
     } else {
         LOGE("重构失败");
         if (last_error_.empty()) {
@@ -167,6 +172,177 @@ bool zElf::Reconstruction() {
         }
     }
     return ok;
+}
+
+// ============================================================================
+// 高级 API：section()/segment()
+// ============================================================================
+
+/**
+ * @brief 构造 SectionApi。
+ * @param elf 所属 zElf。
+ */
+zElf::SectionApi::SectionApi(zElf& elf)
+    : elf_(elf) {}
+
+/**
+ * @brief 列出所有 section（可写）。
+ * @return section 指针列表。
+ */
+std::vector<zSectionTableElement*> zElf::SectionApi::list() {
+    std::vector<zSectionTableElement*> out;
+    out.reserve(elf_.sh_table_model_.elements.size());
+    for (auto& sec : elf_.sh_table_model_.elements) {
+        if (sec) {
+            out.push_back(sec.get());
+        }
+    }
+    return out;
+}
+
+/**
+ * @brief 按名称获取 Section（可写）。
+ * @param section_name section 名称。
+ * @return 返回 Section 指针；不存在返回 nullptr。
+ */
+zSectionTableElement* zElf::SectionApi::get(const std::string& section_name) {
+    return elf_.findSectionByName(section_name);
+}
+
+/**
+ * @brief 追加一个简单 section。
+ * @param name section 名称。
+ * @param type section 类型。
+ * @param flags section 标志。
+ * @param addralign 对齐。
+ * @param payload section 内容（NOBITS 可为空）。
+ * @param out_index [输出] 新 section 索引。
+ * @return 成功返回 true，失败返回 false。
+ */
+bool zElf::SectionApi::addSimple(const std::string& name,
+                                 Elf64_Word type,
+                                 Elf64_Xword flags,
+                                 Elf64_Xword addralign,
+                                 const std::vector<uint8_t>& payload,
+                                 size_t* out_index) {
+    const bool ok = elf_.addSectionSimple(name, type, flags, addralign, payload, out_index);
+    if (ok) {
+        elf_.rebuildSectionBindings();
+        elf_.buildLayoutRulesFromCurrent();
+    }
+    return ok;
+}
+
+
+/**
+ * @brief 构造 SegmentApi。
+ * @param elf 所属 zElf。
+ */
+zElf::SegmentApi::SegmentApi(zElf& elf)
+    : elf_(elf) {}
+
+/**
+ * @brief 列出所有 segment（可写）。
+ * @return segment 指针列表。
+ */
+std::vector<zProgramTableElement*> zElf::SegmentApi::list() {
+    std::vector<zProgramTableElement*> out;
+    out.reserve(elf_.ph_table_model_.elements.size());
+    for (auto& ph : elf_.ph_table_model_.elements) {
+        out.push_back(&ph);
+    }
+    return out;
+}
+
+/**
+ * @brief 按类型获取 segment（可写）。
+ * @param type 段类型。
+ * @param match_index 同类型匹配序号（-1 表示必须唯一）。
+ * @return 找到返回指针，失败返回 nullptr。
+ */
+zProgramTableElement* zElf::SegmentApi::getByType(Elf64_Word type, int match_index) {
+    std::vector<size_t> matches;
+    for (size_t idx = 0; idx < elf_.ph_table_model_.elements.size(); ++idx) {
+        if (elf_.ph_table_model_.elements[idx].type == type) {
+            matches.push_back(idx);
+        }
+    }
+    if (matches.empty()) {
+        return nullptr;
+    }
+    if (match_index < 0) {
+        if (matches.size() != 1) {
+            return nullptr;
+        }
+        return &elf_.ph_table_model_.elements[matches[0]];
+    }
+    if ((size_t)match_index >= matches.size()) {
+        return nullptr;
+    }
+    return &elf_.ph_table_model_.elements[matches[(size_t)match_index]];
+}
+
+/**
+ * @brief 追加一个 segment。
+ * @param type 段类型。
+ * @param flags_text 权限字符串（如 "R_X"）。
+ * @param out_index [输出] 新段索引。
+ * @return 成功返回 true，失败返回 false。
+ */
+bool zElf::SegmentApi::add(Elf64_Word type, const std::string& flags_text, size_t* out_index) {
+    const bool ok = elf_.add_segment(type, flags_text, out_index);
+    if (ok) {
+        elf_.rebuildSectionBindings();
+        elf_.buildLayoutRulesFromCurrent();
+    }
+    return ok;
+}
+
+
+/**
+ * @brief 获取 Section 高级 API。
+ * @return SectionApi 实例。
+ */
+zElf::SectionApi zElf::section() {
+    return SectionApi(*this);
+}
+
+/**
+ * @brief 获取 Segment 高级 API。
+ * @return SegmentApi 实例。
+ */
+zElf::SegmentApi zElf::segment() {
+    return SegmentApi(*this);
+}
+
+/**
+ * @brief 重建 section 绑定关系（索引/数据块/对齐）。
+ * @return 无返回值。
+ */
+void zElf::rebuildSectionBindings() {
+    sh_table_model_.bindOwner(this);
+    std::unordered_set<zDataBlock*> seen;
+    for (auto& sec : sh_table_model_.elements) {
+        if (!sec || !sec->data_block) {
+            continue;
+        }
+        if (seen.insert(sec->data_block.get()).second) {
+            sec->data_block->bound_sections.clear();
+            sec->data_block->bound_phdrs.clear();
+            sec->data_block->addralign = 1;
+        }
+    }
+    for (size_t idx = 0; idx < sh_table_model_.elements.size(); ++idx) {
+        auto* sec = sh_table_model_.get(idx);
+        if (!sec || !sec->data_block) {
+            continue;
+        }
+        sec->data_block->bindSection(idx);
+        const Elf64_Xword align = sec->addralign == 0 ? 1 : sec->addralign;
+        if (sec->data_block->addralign < align) {
+            sec->data_block->addralign = align;
+        }
+    }
 }
 
 // 保存 ELF：写出 file_image_。
@@ -901,6 +1077,9 @@ bool zElf::addSectionSimple(const std::string& name,
     if (!shstrtab) {
         return false;
     }
+    if (!shstrtab->ensureBlockPayloadFromFile(file_image_, "shstrtab")) {
+        return false;
+    }
 
     // Step 2: 构建 section 模型并填充字段。
     auto section = std::make_unique<zSectionTableElement>();
@@ -912,6 +1091,48 @@ bool zElf::addSectionSimple(const std::string& name,
     if (!shstrtab->addString(name, &name_offset)) {
         LOGE("字符串表溢出，无法添加 section 名称：%s", name.c_str());
         return false;
+    }
+    // Step 2.1: 若 .shstrtab 扩容导致与后续文件节重叠，则将其移动到文件末尾。
+    const Elf64_Off shstr_off = shstrtab->offset;
+    const uint64_t shstr_end = (uint64_t)shstrtab->offset + (uint64_t)shstrtab->size;
+    uint64_t next_off = std::numeric_limits<uint64_t>::max();
+    for (size_t idx = 0; idx < sh_table_model_.elements.size(); ++idx) {
+        const auto* sec = sh_table_model_.elements[idx].get();
+        if (!sec || sec == shstrtab) {
+            continue;
+        }
+        if (!is_file_backed_section(sec)) {
+            continue;
+        }
+        if (sec->offset > shstr_off) {
+            next_off = std::min<uint64_t>(next_off, sec->offset);
+        }
+    }
+    if (next_off != std::numeric_limits<uint64_t>::max() && shstr_end > next_off) {
+        uint64_t max_end = 0;
+        for (const auto& sec_ptr : sh_table_model_.elements) {
+            const auto* sec = sec_ptr.get();
+            if (!sec || sec == shstrtab) {
+                continue;
+            }
+            if (!is_file_backed_section(sec)) {
+                continue;
+            }
+            const uint64_t end = (uint64_t)sec->offset + (uint64_t)sec->size;
+            if (end > max_end) {
+                max_end = end;
+            }
+        }
+        const Elf64_Off align = shstrtab->addralign == 0 ? 1 : (Elf64_Off)shstrtab->addralign;
+        const Elf64_Off new_off = align_up_off((Elf64_Off)max_end, align);
+        LOGW(".shstrtab 扩容与后续节重叠，迁移：old=0x%llx new=0x%llx size=0x%llx",
+             (unsigned long long)shstrtab->offset,
+             (unsigned long long)new_off,
+             (unsigned long long)shstrtab->size);
+        shstrtab->offset = new_off;
+        if (shstrtab->data_block) {
+            shstrtab->data_block->offset = new_off;
+        }
     }
     section->name = name_offset;
     // Step 3: 非 ALLOC 且有 payload 时，预先分配文件偏移（用于后续写回文件）。
@@ -932,6 +1153,7 @@ bool zElf::addSectionSimple(const std::string& name,
     // Step 4: 追加到 SHT。
     const size_t new_index = sh_table_model_.elements.size();
     sh_table_model_.elements.push_back(std::move(section));
+    sh_table_model_.elements.back()->bindOwner(this, new_index);
     if (out_index) {
         *out_index = new_index;
     }
@@ -965,28 +1187,570 @@ bool zElf::addSectionPaddingByIndex(size_t idx, size_t pad_size) {
     if (pad_size == 0) {
         return true;
     }
+    // Step 2: 统一走扩容 API（默认允许重排）。
+    const SectionExpandOptions opt{};
+    return expandSectionSizeByIndex(idx, (uint64_t)pad_size, opt);
+}
+
+/**
+ * @brief 扩展指定 Section 的大小（支持原地扩容或重排）。
+ * @param idx section 索引。
+ * @param add_bytes 需要增加的字节数。
+ * @param opt 扩容选项。
+ * @return 成功返回 true，失败返回 false。
+ */
+bool zElf::expandSectionSizeByIndex(size_t idx, uint64_t add_bytes, const SectionExpandOptions& opt) {
+    // Step 1: 参数与索引校验。
+    if (add_bytes == 0) {
+        return true;
+    }
     auto* section = sh_table_model_.get(idx);
     if (!section) {
+        setLastError("expandSectionSize failed: invalid section index");
         return false;
     }
-    // Step 2: NOBITS 扩展 size，否则扩展 payload。
-    if (section->type == SHT_NOBITS) {
-        section->size += (Elf64_Xword)pad_size;
-    } else {
+    if (section->type == SHT_NULL) {
+        setLastError("expandSectionSize failed: SHT_NULL section");
+        return false;
+    }
+
+    // Step 2: 禁止 alias 扩容，避免影响多个 section。
+    if (section->data_block && section->data_block->bound_sections.size() > 1) {
+        for (size_t other : section->data_block->bound_sections) {
+            if (other != idx) {
+                setLastError("expandSectionSize failed: section shares data block");
+                return false;
+            }
+        }
+    }
+
+    // Step 2.1: 允许重排时记录旧 section 快照（仅首次采样）。
+    if (opt.policy == ExpandPolicy::AllowRelayout && relayout_old_sections_.empty()) {
+        relayout_old_sections_.clear();
+        relayout_old_sections_.reserve(sh_table_model_.elements.size());
+        for (size_t sidx = 0; sidx < sh_table_model_.elements.size(); ++sidx) {
+            const auto* sec = sh_table_model_.elements[sidx].get();
+            if (!sec || sec->size == 0) {
+                continue;
+            }
+            if ((sec->flags & SHF_ALLOC) == 0 || sec->addr == 0) {
+                continue;
+            }
+            RelayoutSectionSnapshot snap;
+            snap.index = sidx;
+            snap.addr = sec->addr;
+            snap.size = sec->size;
+            relayout_old_sections_.push_back(snap);
+        }
+        LOGD("重排快照采样完成：count=%zu", relayout_old_sections_.size());
+    }
+
+    // Step 3: 计算新 size（可选对齐）。
+    uint64_t new_size = 0;
+    if (!add_u64_checked(section->size, add_bytes, &new_size)) {
+        setLastError("expandSectionSize failed: size overflow");
+        return false;
+    }
+    if (opt.align > 1) {
+        new_size = align_up_u64(new_size, opt.align);
+    }
+    if (new_size == section->size) {
+        return true;
+    }
+
+    const bool is_nobits = section->type == SHT_NOBITS;
+    const bool is_alloc = (section->flags & SHF_ALLOC) != 0;
+
+    // Step 4: ALLOC section 必须找到所属 PT_LOAD。
+    int load_idx = -1;
+    if (is_alloc) {
+        load_idx = find_section_load_index_by_metadata(*section, ph_table_model_.elements);
+        if (load_idx < 0 || (size_t)load_idx >= ph_table_model_.elements.size()) {
+            setLastError("expandSectionSize failed: cannot find PT_LOAD for section");
+            return false;
+        }
+    }
+
+    // Step 4.1: 记录扩容前后文件区间与下一个文件节起点。
+    uint64_t sec_end_old = 0;
+    uint64_t sec_end_new = 0;
+    uint64_t next_file_off = std::numeric_limits<uint64_t>::max();
+    if (!is_nobits) {
+        if (!add_u64_checked(section->offset, section->size, &sec_end_old) ||
+            !add_u64_checked(section->offset, new_size, &sec_end_new)) {
+            setLastError("expandSectionSize failed: section end overflow");
+            return false;
+        }
+        for (size_t sidx = 0; sidx < sh_table_model_.elements.size(); ++sidx) {
+            const auto* sec = sh_table_model_.elements[sidx].get();
+            if (!sec || sec == section) {
+                continue;
+            }
+            if (sec->type == SHT_NOBITS || sec->size == 0) {
+                continue;
+            }
+            if (sec->offset >= sec_end_old) {
+                next_file_off = std::min<uint64_t>(next_file_off, sec->offset);
+            }
+        }
+        for (const auto& blob : pending_blobs_) {
+            if (blob.bytes.empty() || blob.offset == 0) {
+                continue;
+            }
+            if (blob.offset >= sec_end_old) {
+                next_file_off = std::min<uint64_t>(next_file_off, (uint64_t)blob.offset);
+            }
+        }
+    }
+
+    // Step 5: 原地扩容需要空间检查（仅文件节）。
+    if (opt.policy == ExpandPolicy::InPlaceOnly && !is_nobits) {
+        if (next_file_off != std::numeric_limits<uint64_t>::max() && sec_end_new > next_file_off) {
+            setLastError("expandSectionSize failed: no in-place gap");
+            return false;
+        }
+    }
+
+    // Step 6: 同步扩展 PT_LOAD（仅 ALLOC）。
+    if (is_alloc && opt.update_phdrs && load_idx >= 0) {
+        auto& ph = ph_table_model_.elements[(size_t)load_idx];
+        if (section->offset < ph.offset) {
+            setLastError("expandSectionSize failed: section offset before segment");
+            return false;
+        }
+        uint64_t new_filesz = ph.filesz;
+        uint64_t new_memsz = ph.memsz;
+        if (!is_nobits) {
+            uint64_t sec_file_end = 0;
+            if (!add_u64_checked(section->offset, new_size, &sec_file_end)) {
+                setLastError("expandSectionSize failed: filesz overflow");
+                return false;
+            }
+            if (sec_file_end < ph.offset) {
+                setLastError("expandSectionSize failed: filesz underflow");
+                return false;
+            }
+            const uint64_t needed_filesz = sec_file_end - ph.offset;
+            new_filesz = std::max<uint64_t>(new_filesz, needed_filesz);
+        }
+        if (section->addr != 0) {
+            if (section->addr < ph.vaddr) {
+                setLastError("expandSectionSize failed: section addr before segment");
+                return false;
+            }
+            uint64_t sec_mem_end = 0;
+            if (!add_u64_checked((uint64_t)section->addr, new_size, &sec_mem_end)) {
+                setLastError("expandSectionSize failed: memsz overflow");
+                return false;
+            }
+            const uint64_t needed_memsz = sec_mem_end - (uint64_t)ph.vaddr;
+            new_memsz = std::max<uint64_t>(new_memsz, needed_memsz);
+        }
+        if (new_memsz < new_filesz) {
+            new_memsz = new_filesz;
+        }
+
+        if (opt.policy == ExpandPolicy::AllowRelayout) {
+            uint64_t delta_file = 0;
+            uint64_t delta_mem = 0;
+            uint64_t cutoff_off = 0;
+            bool have_cutoff = false;
+            if (!is_nobits &&
+                next_file_off != std::numeric_limits<uint64_t>::max() &&
+                sec_end_new > next_file_off) {
+                delta_file = sec_end_new - next_file_off;
+                cutoff_off = next_file_off;
+                have_cutoff = true;
+            }
+            // NOBITS 或仅内存扩展：判断是否与下一个 PT_LOAD 内存区间重叠。
+            size_t next_load_idx = ph_table_model_.elements.size();
+            for (size_t pidx = 0; pidx < ph_table_model_.elements.size(); ++pidx) {
+                const auto& other = ph_table_model_.elements[pidx];
+                if (other.type != PT_LOAD || other.offset <= ph.offset) {
+                    continue;
+                }
+                next_load_idx = pidx;
+                break;
+            }
+            if (next_load_idx < ph_table_model_.elements.size()) {
+                const auto& next_load = ph_table_model_.elements[next_load_idx];
+                const uint64_t mem_end = (uint64_t)ph.vaddr + new_memsz;
+                if (mem_end > (uint64_t)next_load.vaddr) {
+                    delta_mem = mem_end - (uint64_t)next_load.vaddr;
+                    if (!have_cutoff) {
+                        cutoff_off = (uint64_t)next_load.offset;
+                        have_cutoff = true;
+                    }
+                }
+            }
+
+            if (have_cutoff) {
+                uint64_t delta = std::max<uint64_t>(delta_file, delta_mem);
+                const uint64_t page_size = std::max<uint64_t>(
+                        0x1000, infer_runtime_page_size_from_phdrs(ph_table_model_.elements));
+                delta = align_up_u64(delta, page_size);
+                if (delta == 0) {
+                    delta = std::max<uint64_t>(delta_file, delta_mem);
+                }
+
+                LOGW("扩容触发段后移：cutoff=0x%llx delta=0x%llx",
+                     (unsigned long long)cutoff_off,
+                     (unsigned long long)delta);
+
+                // 1) 后移 PT_LOAD（保持 offset/vaddr 同步移动）。
+                for (auto& other : ph_table_model_.elements) {
+                    if (other.type != PT_LOAD || other.offset < cutoff_off) {
+                        continue;
+                    }
+                    uint64_t new_off = 0;
+                    uint64_t new_vaddr = 0;
+                    if (!add_u64_checked(other.offset, delta, &new_off) ||
+                        !add_u64_checked(other.vaddr, delta, &new_vaddr)) {
+                        setLastError("expandSectionSize failed: PT_LOAD shift overflow");
+                        return false;
+                    }
+                    other.offset = (Elf64_Off)new_off;
+                    other.vaddr = (Elf64_Addr)new_vaddr;
+                    other.paddr = other.vaddr;
+                }
+
+                // 2) 后移 section/file block 与 ALLOC 地址。
+                std::unordered_set<zDataBlock*> shifted_blocks;
+                for (auto& sec_ptr : sh_table_model_.elements) {
+                    if (!sec_ptr || sec_ptr->size == 0) {
+                        continue;
+                    }
+                    if (sec_ptr->offset >= cutoff_off) {
+                        if (sec_ptr->data_block) {
+                            if (!shifted_blocks.count(sec_ptr->data_block.get())) {
+                                uint64_t new_off = 0;
+                                if (!add_u64_checked(sec_ptr->data_block->offset, delta, &new_off)) {
+                                    setLastError("expandSectionSize failed: block shift overflow");
+                                    return false;
+                                }
+                                sec_ptr->data_block->offset = (Elf64_Off)new_off;
+                                shifted_blocks.insert(sec_ptr->data_block.get());
+                            }
+                            sec_ptr->offset = sec_ptr->data_block->offset;
+                        } else {
+                            uint64_t new_off = 0;
+                            if (!add_u64_checked(sec_ptr->offset, delta, &new_off)) {
+                                setLastError("expandSectionSize failed: section offset shift overflow");
+                                return false;
+                            }
+                            sec_ptr->offset = (Elf64_Off)new_off;
+                        }
+                        if ((sec_ptr->flags & SHF_ALLOC) && sec_ptr->addr != 0) {
+                            uint64_t new_addr = 0;
+                            if (!add_u64_checked((uint64_t)sec_ptr->addr, delta, &new_addr)) {
+                                setLastError("expandSectionSize failed: section addr shift overflow");
+                                return false;
+                            }
+                            sec_ptr->addr = (Elf64_Addr)new_addr;
+                        }
+                    }
+                }
+
+                // 3) 后移待注入 blob。
+                for (auto& blob : pending_blobs_) {
+                    if (blob.bytes.empty() || blob.offset == 0) {
+                        continue;
+                    }
+                    if (blob.offset >= cutoff_off) {
+                        uint64_t new_off = 0;
+                        if (!add_u64_checked((uint64_t)blob.offset, delta, &new_off)) {
+                            setLastError("expandSectionSize failed: blob shift overflow");
+                            return false;
+                        }
+                        blob.offset = (Elf64_Off)new_off;
+                    }
+                }
+            }
+        } else {
+            for (size_t pidx = 0; pidx < ph_table_model_.elements.size(); ++pidx) {
+                if ((int)pidx == load_idx) {
+                    continue;
+                }
+                const auto& other = ph_table_model_.elements[pidx];
+                if (other.type != PT_LOAD) {
+                    continue;
+                }
+                if (other.filesz > 0 &&
+                    ranges_overlap_u64((uint64_t)ph.offset, new_filesz,
+                                       (uint64_t)other.offset, (uint64_t)other.filesz)) {
+                    setLastError("expandSectionSize failed: PT_LOAD file overlap");
+                    return false;
+                }
+                if (other.memsz > 0 &&
+                    ranges_overlap_u64((uint64_t)ph.vaddr, new_memsz,
+                                       (uint64_t)other.vaddr, (uint64_t)other.memsz)) {
+                    setLastError("expandSectionSize failed: PT_LOAD mem overlap");
+                    return false;
+                }
+            }
+        }
+
+        ph.filesz = (Elf64_Xword)new_filesz;
+        ph.memsz = (Elf64_Xword)new_memsz;
+    }
+
+    // Step 7: 更新 section size 与 payload。
+    if (!is_nobits) {
         const char* tag = section->resolved_name.empty() ? "<unnamed>" : section->resolved_name.c_str();
         if (!section->ensureBlockPayloadFromFile(file_image_, tag)) {
+            setLastError("expandSectionSize failed: cannot load payload");
             return false;
         }
         if (!section->data_block) {
+            setLastError("expandSectionSize failed: missing data block");
             return false;
         }
-        section->data_block->payload.resize(section->data_block->payload.size() + pad_size, 0);
+        section->data_block->bindSection(idx);
+        section->data_block->payload.resize((size_t)new_size, opt.zero_fill ? 0 : 0);
         section->data_block->has_payload = true;
         section->data_block->size = section->data_block->payload.size();
     }
+    section->size = (Elf64_Xword)new_size;
     section->syncHeader();
-    LOGD("扩展 Section[%zu] padding=%zu 新size=0x%llx",
-         idx, pad_size, (unsigned long long)section->size);
+
+    // Step 8: 记录扩容策略与布局规则。
+    allow_relayout_ = allow_relayout_ || (opt.policy == ExpandPolicy::AllowRelayout);
+    buildLayoutRulesFromCurrent();
+
+    LOGD("扩展 Section[%zu] add=0x%llx new_size=0x%llx policy=%s",
+         idx,
+         (unsigned long long)add_bytes,
+         (unsigned long long)new_size,
+         opt.policy == ExpandPolicy::InPlaceOnly ? "inplace" : "relayout");
+    return true;
+}
+
+/**
+ * @brief 按名称扩展指定 Section 的大小（支持原地扩容或重排）。
+ * @param section_name section 名称。
+ * @param add_bytes 需要增加的字节数。
+ * @param opt 扩容选项。
+ * @return 成功返回 true，失败返回 false。
+ */
+bool zElf::expandSection(const std::string& section_name,
+                         uint64_t add_bytes,
+                         const SectionExpandOptions& opt) {
+    if (section_name.empty()) {
+        setLastError("expandSection failed: empty section name");
+        return false;
+    }
+    const int idx = sh_table_model_.findByName(section_name);
+    if (idx < 0) {
+        setLastError("expandSection failed: section not found");
+        return false;
+    }
+    return expandSectionSizeByIndex((size_t)idx, add_bytes, opt);
+}
+
+/**
+ * @brief 按类型扩展指定 Segment 的 memsz（支持原地扩容或重排）。
+ * @param type 段类型（PT_*）。
+ * @param add_memsz 需要增加的 memsz。
+ * @param opt 扩容选项（match_index 用于多段同类时指定序号）。
+ * @return 成功返回 true，失败返回 false。
+ */
+bool zElf::expandSegment(Elf64_Word type,
+                         uint64_t add_memsz,
+                         const SegmentExpandOptions& opt) {
+    // Step 1: 参数校验。
+    if (add_memsz == 0) {
+        return true;
+    }
+    // Step 2: 收集同类型段索引。
+    std::vector<size_t> matches;
+    for (size_t idx = 0; idx < ph_table_model_.elements.size(); ++idx) {
+        if (ph_table_model_.elements[idx].type == type) {
+            matches.push_back(idx);
+        }
+    }
+    if (matches.empty()) {
+        setLastError("expandSegment failed: segment type not found");
+        return false;
+    }
+    size_t target_idx = 0;
+    if (matches.size() == 1 && opt.match_index < 0) {
+        target_idx = matches[0];
+    } else if (opt.match_index >= 0 && (size_t)opt.match_index < matches.size()) {
+        target_idx = matches[(size_t)opt.match_index];
+    } else {
+        setLastError("expandSegment failed: multiple segments match type, set match_index");
+        return false;
+    }
+
+    // Step 3: 仅支持 PT_LOAD 扩容（避免破坏非 LOAD 语义）。
+    auto& ph = ph_table_model_.elements[target_idx];
+    if (ph.type != PT_LOAD) {
+        setLastError("expandSegment failed: only PT_LOAD is supported");
+        return false;
+    }
+
+    // Step 4: 允许重排时记录旧 section 快照（仅首次采样）。
+    if (opt.policy == ExpandPolicy::AllowRelayout && relayout_old_sections_.empty()) {
+        relayout_old_sections_.clear();
+        relayout_old_sections_.reserve(sh_table_model_.elements.size());
+        for (size_t sidx = 0; sidx < sh_table_model_.elements.size(); ++sidx) {
+            const auto* sec = sh_table_model_.elements[sidx].get();
+            if (!sec || sec->size == 0) {
+                continue;
+            }
+            if ((sec->flags & SHF_ALLOC) == 0 || sec->addr == 0) {
+                continue;
+            }
+            RelayoutSectionSnapshot snap;
+            snap.index = sidx;
+            snap.addr = sec->addr;
+            snap.size = sec->size;
+            relayout_old_sections_.push_back(snap);
+        }
+        LOGD("重排快照采样完成：count=%zu", relayout_old_sections_.size());
+    }
+
+    // Step 5: 计算新 memsz 并保持 >= filesz。
+    uint64_t new_memsz = 0;
+    if (!add_u64_checked(ph.memsz, add_memsz, &new_memsz)) {
+        setLastError("expandSegment failed: memsz overflow");
+        return false;
+    }
+    if (new_memsz < ph.filesz) {
+        new_memsz = ph.filesz;
+    }
+
+    // Step 6: 原地扩容需检查与其它 PT_LOAD 的内存重叠。
+    if (opt.policy == ExpandPolicy::InPlaceOnly) {
+        for (size_t idx = 0; idx < ph_table_model_.elements.size(); ++idx) {
+            if (idx == target_idx) {
+                continue;
+            }
+            const auto& other = ph_table_model_.elements[idx];
+            if (other.type != PT_LOAD || other.memsz == 0) {
+                continue;
+            }
+            if (ranges_overlap_u64((uint64_t)ph.vaddr, new_memsz,
+                                   (uint64_t)other.vaddr, (uint64_t)other.memsz)) {
+                setLastError("expandSegment failed: PT_LOAD mem overlap");
+                return false;
+            }
+        }
+    } else {
+        // Step 6.1: 允许重排时，必要则后移后续 PT_LOAD 并同步 section/blocks。
+        size_t next_load_idx = ph_table_model_.elements.size();
+        uint64_t next_vaddr = std::numeric_limits<uint64_t>::max();
+        for (size_t idx = 0; idx < ph_table_model_.elements.size(); ++idx) {
+            const auto& other = ph_table_model_.elements[idx];
+            if (other.type != PT_LOAD || other.vaddr <= ph.vaddr) {
+                continue;
+            }
+            if ((uint64_t)other.vaddr < next_vaddr) {
+                next_vaddr = (uint64_t)other.vaddr;
+                next_load_idx = idx;
+            }
+        }
+        if (next_load_idx < ph_table_model_.elements.size()) {
+            const auto& next_load = ph_table_model_.elements[next_load_idx];
+            const uint64_t mem_end = (uint64_t)ph.vaddr + new_memsz;
+            if (mem_end > (uint64_t)next_load.vaddr) {
+                uint64_t delta = mem_end - (uint64_t)next_load.vaddr;
+                const uint64_t page_size = std::max<uint64_t>(
+                        0x1000, infer_runtime_page_size_from_phdrs(ph_table_model_.elements));
+                delta = align_up_u64(delta, page_size);
+                if (delta == 0) {
+                    delta = mem_end - (uint64_t)next_load.vaddr;
+                }
+                const uint64_t cutoff_off = (uint64_t)next_load.offset;
+                LOGW("扩容触发段后移：cutoff=0x%llx delta=0x%llx",
+                     (unsigned long long)cutoff_off,
+                     (unsigned long long)delta);
+
+                // 1) 后移 PT_LOAD（保持 offset/vaddr 同步移动）。
+                for (auto& other : ph_table_model_.elements) {
+                    if (other.type != PT_LOAD || other.offset < cutoff_off) {
+                        continue;
+                    }
+                    uint64_t new_off = 0;
+                    uint64_t new_vaddr = 0;
+                    if (!add_u64_checked(other.offset, delta, &new_off) ||
+                        !add_u64_checked(other.vaddr, delta, &new_vaddr)) {
+                        setLastError("expandSegment failed: PT_LOAD shift overflow");
+                        return false;
+                    }
+                    other.offset = (Elf64_Off)new_off;
+                    other.vaddr = (Elf64_Addr)new_vaddr;
+                    other.paddr = other.vaddr;
+                }
+
+                // 2) 后移 section/file block 与 ALLOC 地址。
+                std::unordered_set<zDataBlock*> shifted_blocks;
+                for (auto& sec_ptr : sh_table_model_.elements) {
+                    if (!sec_ptr || sec_ptr->size == 0) {
+                        continue;
+                    }
+                    if (sec_ptr->offset >= cutoff_off) {
+                        if (sec_ptr->data_block) {
+                            if (!shifted_blocks.count(sec_ptr->data_block.get())) {
+                                uint64_t new_off = 0;
+                                if (!add_u64_checked(sec_ptr->data_block->offset, delta, &new_off)) {
+                                    setLastError("expandSegment failed: block shift overflow");
+                                    return false;
+                                }
+                                sec_ptr->data_block->offset = (Elf64_Off)new_off;
+                                shifted_blocks.insert(sec_ptr->data_block.get());
+                            }
+                            sec_ptr->offset = sec_ptr->data_block->offset;
+                        } else {
+                            uint64_t new_off = 0;
+                            if (!add_u64_checked(sec_ptr->offset, delta, &new_off)) {
+                                setLastError("expandSegment failed: section offset shift overflow");
+                                return false;
+                            }
+                            sec_ptr->offset = (Elf64_Off)new_off;
+                        }
+                        if ((sec_ptr->flags & SHF_ALLOC) && sec_ptr->addr != 0) {
+                            uint64_t new_addr = 0;
+                            if (!add_u64_checked((uint64_t)sec_ptr->addr, delta, &new_addr)) {
+                                setLastError("expandSegment failed: section addr shift overflow");
+                                return false;
+                            }
+                            sec_ptr->addr = (Elf64_Addr)new_addr;
+                        }
+                    }
+                }
+
+                // 3) 后移待注入 blob。
+                for (auto& blob : pending_blobs_) {
+                    if (blob.bytes.empty() || blob.offset == 0) {
+                        continue;
+                    }
+                    if (blob.offset >= cutoff_off) {
+                        uint64_t new_off = 0;
+                        if (!add_u64_checked((uint64_t)blob.offset, delta, &new_off)) {
+                            setLastError("expandSegment failed: blob shift overflow");
+                            return false;
+                        }
+                        blob.offset = (Elf64_Off)new_off;
+                    }
+                }
+            }
+        }
+    }
+
+    // Step 7: 回写 memsz 并记录布局。
+    ph.memsz = (Elf64_Xword)new_memsz;
+    if (ph.memsz < ph.filesz) {
+        ph.memsz = ph.filesz;
+    }
+    allow_relayout_ = allow_relayout_ || (opt.policy == ExpandPolicy::AllowRelayout);
+    buildLayoutRulesFromCurrent();
+
+    LOGD("扩展 Segment[%zu] add=0x%llx new_memsz=0x%llx policy=%s",
+         target_idx,
+         (unsigned long long)add_memsz,
+         (unsigned long long)new_memsz,
+         opt.policy == ExpandPolicy::InPlaceOnly ? "inplace" : "relayout");
     return true;
 }
 
@@ -1051,11 +1815,198 @@ static Elf64_Word parse_pf_flags_text(const std::string& flags_text) {
 bool zElf::add_segment(Elf64_Word type,
                        const std::string& flags_text,
                        size_t* out_index) {
-    // Step 1: 计算新段的文件偏移与虚拟地址。
     const Elf64_Off page_size = (Elf64_Off)infer_runtime_page_size_from_phdrs(ph_table_model_.elements);
-    const Elf64_Off new_off = align_up_off((Elf64_Off)currentMaxFileEnd(), page_size);
-    const uint64_t vaddr_base = (uint64_t)align_up_off((Elf64_Off)currentMaxLoadVaddrEnd(), page_size);
-    const Elf64_Addr new_vaddr = (Elf64_Addr)(vaddr_base + ((uint64_t)new_off % (uint64_t)page_size));
+
+    // Step 0: 检查 PHT 扩容是否覆盖首个文件节；默认允许重排并自动后移。
+    const uint64_t phentsize = header_model_.raw.e_phentsize != 0
+                               ? (uint64_t)header_model_.raw.e_phentsize
+                               : (uint64_t)sizeof(Elf64_Phdr);
+    const uint64_t old_pht_size = ph_table_model_.elements.size() * phentsize;
+    const uint64_t new_pht_size = (ph_table_model_.elements.size() + 1) * phentsize;
+    uint64_t first_section_off = 0;
+    if (layout_rules_.valid && layout_rules_.first_section_off > 0) {
+        first_section_off = (uint64_t)layout_rules_.first_section_off;
+    } else {
+        first_section_off = std::numeric_limits<uint64_t>::max();
+        for (const auto& sec_ptr : sh_table_model_.elements) {
+            const auto* sec = sec_ptr.get();
+            if (!sec || !is_file_backed_section(sec)) {
+                continue;
+            }
+            if ((uint64_t)sec->offset < first_section_off) {
+                first_section_off = (uint64_t)sec->offset;
+            }
+        }
+        if (first_section_off == std::numeric_limits<uint64_t>::max()) {
+            first_section_off = 0;
+        }
+    }
+    if (header_model_.raw.e_phoff > 0 && first_section_off > 0) {
+        const uint64_t old_pht_end = (uint64_t)header_model_.raw.e_phoff + old_pht_size;
+        const uint64_t new_pht_end = (uint64_t)header_model_.raw.e_phoff + new_pht_size;
+        if (new_pht_end > first_section_off) {
+            // 触发自动重排：将后续数据整体后移。
+            if (relayout_old_sections_.empty()) {
+                relayout_old_sections_.clear();
+                relayout_old_sections_.reserve(sh_table_model_.elements.size());
+                for (size_t idx = 0; idx < sh_table_model_.elements.size(); ++idx) {
+                    const auto* sec_ptr = sh_table_model_.elements[idx].get();
+                    if (!sec_ptr || sec_ptr->size == 0 || sec_ptr->type == SHT_NULL) {
+                        continue;
+                    }
+                    RelayoutSectionSnapshot snap;
+                    snap.index = idx;
+                    snap.addr = sec_ptr->addr;
+                    snap.size = sec_ptr->size;
+                    relayout_old_sections_.push_back(snap);
+                }
+                LOGD("重排快照采样完成：count=%zu", relayout_old_sections_.size());
+            }
+            allow_relayout_ = true;
+
+            uint64_t delta = new_pht_end - first_section_off;
+            const uint64_t align = page_size != 0
+                                   ? (uint64_t)page_size
+                                   : ((layout_rules_.valid && layout_rules_.file_align != 0)
+                                      ? (uint64_t)layout_rules_.file_align
+                                      : 0x10);
+            delta = align_up_u64(delta, align);
+            if (delta == 0) {
+                delta = new_pht_end - first_section_off;
+            }
+            LOGW("PHT 扩容触发段后移：old_end=0x%llx new_end=0x%llx cutoff=0x%llx delta=0x%llx",
+                 (unsigned long long)old_pht_end,
+                 (unsigned long long)new_pht_end,
+                 (unsigned long long)first_section_off,
+                 (unsigned long long)delta);
+
+            // 1) 后移相关 Program Header（保持 offset/vaddr 同步移动）。
+            for (auto& other : ph_table_model_.elements) {
+                if (other.type == PT_NULL || other.type == PT_PHDR || other.type == PT_GNU_STACK) {
+                    continue;
+                }
+                if (other.offset < first_section_off) {
+                    continue;
+                }
+                uint64_t new_off = 0;
+                if (!add_u64_checked(other.offset, delta, &new_off)) {
+                    setLastError("add segment failed: phdr offset shift overflow");
+                    return false;
+                }
+                other.offset = (Elf64_Off)new_off;
+                if (other.vaddr != 0) {
+                    uint64_t new_vaddr = 0;
+                    if (!add_u64_checked(other.vaddr, delta, &new_vaddr)) {
+                        setLastError("add segment failed: phdr vaddr shift overflow");
+                        return false;
+                    }
+                    other.vaddr = (Elf64_Addr)new_vaddr;
+                    other.paddr = other.vaddr;
+                }
+            }
+
+            // 2) 后移 section/file block 与 ALLOC 地址。
+            std::unordered_set<zDataBlock*> shifted_blocks;
+            for (auto& sec_ptr : sh_table_model_.elements) {
+                if (!sec_ptr || sec_ptr->size == 0) {
+                    continue;
+                }
+                if (sec_ptr->offset >= first_section_off) {
+                    if (sec_ptr->data_block) {
+                        if (!shifted_blocks.count(sec_ptr->data_block.get())) {
+                            uint64_t new_off = 0;
+                            if (!add_u64_checked(sec_ptr->data_block->offset, delta, &new_off)) {
+                                setLastError("add segment failed: block shift overflow");
+                                return false;
+                            }
+                            sec_ptr->data_block->offset = (Elf64_Off)new_off;
+                            shifted_blocks.insert(sec_ptr->data_block.get());
+                        }
+                        sec_ptr->offset = sec_ptr->data_block->offset;
+                    } else {
+                        uint64_t new_off = 0;
+                        if (!add_u64_checked(sec_ptr->offset, delta, &new_off)) {
+                            setLastError("add segment failed: section offset shift overflow");
+                            return false;
+                        }
+                        sec_ptr->offset = (Elf64_Off)new_off;
+                    }
+                    if ((sec_ptr->flags & SHF_ALLOC) && sec_ptr->addr != 0) {
+                        uint64_t new_addr = 0;
+                        if (!add_u64_checked((uint64_t)sec_ptr->addr, delta, &new_addr)) {
+                            setLastError("add segment failed: section addr shift overflow");
+                            return false;
+                        }
+                        sec_ptr->addr = (Elf64_Addr)new_addr;
+                    }
+                }
+            }
+
+            // 2.1) 若入口地址位于被移动的 ALLOC 节中，更新 e_entry。
+            if (header_model_.raw.e_entry != 0 && !relayout_old_sections_.empty()) {
+                const uint64_t old_entry = (uint64_t)header_model_.raw.e_entry;
+                for (const auto& snap : relayout_old_sections_) {
+                    if (snap.size == 0) {
+                        continue;
+                    }
+                    if (old_entry < snap.addr || old_entry >= snap.addr + snap.size) {
+                        continue;
+                    }
+                    const auto* sec = sh_table_model_.get(snap.index);
+                    if (!sec || (sec->flags & SHF_ALLOC) == 0) {
+                        break;
+                    }
+                    const uint64_t delta_entry = old_entry - snap.addr;
+                    header_model_.raw.e_entry = (Elf64_Addr)((uint64_t)sec->addr + delta_entry);
+                    break;
+                }
+            }
+
+            // 3) 后移待注入 blob。
+            for (auto& blob : pending_blobs_) {
+                if (blob.offset >= first_section_off) {
+                    uint64_t new_off = 0;
+                    if (!add_u64_checked(blob.offset, delta, &new_off)) {
+                        setLastError("add segment failed: blob shift overflow");
+                        return false;
+                    }
+                    blob.offset = (Elf64_Off)new_off;
+                }
+            }
+        }
+    }
+
+    // Step 1: 计算新段的文件偏移与虚拟地址（按类型选择更安全的默认值）。
+    Elf64_Off new_off = 0;
+    Elf64_Addr new_vaddr = 0;
+    Elf64_Xword new_filesz = 0;
+    Elf64_Xword new_memsz = 0;
+    Elf64_Xword new_align = 0;
+    const zProgramTableElement* note_ref = nullptr;
+    if (type == PT_NOTE) {
+        for (const auto& ph : ph_table_model_.elements) {
+            if (ph.type == PT_NOTE && ph.filesz > 0) {
+                note_ref = &ph;
+                break;
+            }
+        }
+    }
+    if (type == PT_LOAD) {
+        new_off = align_up_off((Elf64_Off)currentMaxFileEnd(), page_size);
+        const uint64_t vaddr_base = (uint64_t)align_up_off((Elf64_Off)currentMaxLoadVaddrEnd(), page_size);
+        new_vaddr = (Elf64_Addr)(vaddr_base + ((uint64_t)new_off % (uint64_t)page_size));
+        new_align = page_size;
+    } else if (note_ref) {
+        new_off = note_ref->offset;
+        new_vaddr = note_ref->vaddr;
+        new_filesz = note_ref->filesz;
+        new_memsz = note_ref->memsz;
+        new_align = note_ref->align != 0 ? note_ref->align : 4;
+    } else {
+        new_off = (Elf64_Off)currentMaxFileEnd();
+        new_vaddr = 0;
+        new_align = (type == PT_NOTE) ? 4 : 1;
+    }
 
     // Step 2: 组装 Program Header 并追加。
     zProgramTableElement ph;
@@ -1064,9 +2015,9 @@ bool zElf::add_segment(Elf64_Word type,
     ph.offset = new_off;
     ph.vaddr = new_vaddr;
     ph.paddr = new_vaddr;
-    ph.filesz = 0;
-    ph.memsz = 0;
-    ph.align = page_size;
+    ph.filesz = new_filesz;
+    ph.memsz = new_memsz;
+    ph.align = new_align;
 
     ph_table_model_.elements.push_back(ph);
     if (out_index) {
@@ -1173,6 +2124,7 @@ bool zElf::add_section(const std::string& name,
     // Step 5: 追加到 SHT。
     const size_t new_index = sh_table_model_.elements.size();
     sh_table_model_.elements.push_back(std::move(section));
+    sh_table_model_.elements.back()->bindOwner(this, new_index);
     if (out_index) {
         *out_index = new_index;
     }

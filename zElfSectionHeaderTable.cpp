@@ -141,6 +141,7 @@ bool zElfSectionHeaderTable::fromRaw(const uint8_t* file_data,
             item->parseFromBytes(file_data + raw.sh_offset, (size_t)raw.sh_size);
         }
         item->syncHeader();
+        item->bindOwner(owner_, idx);
         elements.push_back(std::move(item));
         LOGD("解析 Section[%zu] name=%s type=0x%x off=0x%llx size=0x%llx",
              idx,
@@ -208,5 +209,21 @@ zSectionTableElement* zElfSectionHeaderTable::get(size_t idx) {
 const zSectionTableElement* zElfSectionHeaderTable::get(size_t idx) const {
     // Step 1: 边界检查后返回只读指针。
     return idx < elements.size() ? elements[idx].get() : nullptr;
+}
+
+/**
+ * @brief 绑定所属 zElf 并回填 section 索引。
+ * @param owner 所属 zElf 指针。
+ * @return 无返回值。
+ */
+void zElfSectionHeaderTable::bindOwner(zElf* owner) {
+    // Step 1: 记录 owner 指针。
+    owner_ = owner;
+    // Step 2: 逐节回填 owner 与索引。
+    for (size_t idx = 0; idx < elements.size(); ++idx) {
+        if (elements[idx]) {
+            elements[idx]->bindOwner(owner_, idx);
+        }
+    }
 }
 

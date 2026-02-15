@@ -126,6 +126,7 @@ bool is_relro_section(const ReconstructionContext* ctx, const zSectionTableEleme
         name == ".ctors" ||
         name == ".dtors" ||
         name == ".jcr" ||
+        name == ".relro_padding" ||
         name == ".eh_frame" ||
         name == ".fini_array" ||
         name == ".init_array" ||
@@ -247,6 +248,16 @@ bool relro_can_pad(const ReconstructionContext* ctx,
     const auto& load = phs[load_idx];
     const uint64_t load_begin = (uint64_t)load.vaddr;
     const uint64_t load_end = load_begin + load.memsz;
+    if (load.memsz == 0 || load_end < load_begin) {
+        return false;
+    }
+    // 对齐后的 RELRO 不能越过所在 PT_LOAD 的末尾。
+    if (ctx->page_size > 0) {
+        const uint64_t aligned_end = align_up_u64(relro_end_addr, ctx->page_size);
+        if (aligned_end > load_end) {
+            return false;
+        }
+    }
     for (size_t idx = 0; idx < sh_table.elements.size(); ++idx) {
         const auto* sec = sh_table.elements[idx].get();
         if (!sec || sec->size == 0 || !needs_pt_load(sec)) {

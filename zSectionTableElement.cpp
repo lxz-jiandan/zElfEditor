@@ -1,4 +1,5 @@
 #include "zSectionTableElement.h"
+#include "zElf.h"
 #include "zLog.h"
 
 #include <climits>
@@ -38,6 +39,54 @@ void zDataBlock::bindProgramHeader(size_t idx) {
     }
     // Step 2: 追加新绑定。
     bound_phdrs.push_back(idx);
+}
+
+/**
+ * @brief 绑定所属 zElf 与索引。
+ * @param owner 所属 zElf 指针。
+ * @param index 当前 section 索引。
+ * @return 无返回值。
+ */
+void zSectionTableElement::bindOwner(zElf* owner, size_t index) {
+    // Step 1: 记录 owner 与索引。
+    owner_ = owner;
+    index_ = index;
+}
+
+/**
+ * @brief 获取当前 section 索引。
+ * 无入参。
+ * @return 返回索引值。
+ */
+size_t zSectionTableElement::index() const {
+    // Step 1: 返回绑定索引。
+    return index_;
+}
+
+/**
+ * @brief 获取所属 zElf 指针。
+ * 无入参。
+ * @return 返回 owner 指针，未绑定返回 nullptr。
+ */
+zElf* zSectionTableElement::owner() const {
+    // Step 1: 返回 owner 指针。
+    return owner_;
+}
+
+/**
+ * @brief 扩展当前 section 的大小。
+ * @param add_bytes 需要增加的字节数。
+ * @param opt 扩容选项。
+ * @return 成功返回 true，失败返回 false。
+ */
+bool zSectionTableElement::expandSectionSize(uint64_t add_bytes, const SectionExpandOptions& opt) {
+    // Step 1: 仅允许绑定 owner 后调用。
+    if (!owner_) {
+        LOGE("expandSectionSize failed: section has no owner");
+        return false;
+    }
+    // Step 2: 转交给 zElf 执行实际扩容逻辑。
+    return owner_->expandSectionSizeByIndex(index_, add_bytes, opt);
 }
 
 // 基类默认解析逻辑：将原始字节保存到 data block payload。
